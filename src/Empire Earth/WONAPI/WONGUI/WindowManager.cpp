@@ -5,6 +5,7 @@
 #include <list>
 #include <vector>
 #include <map>
+#include <mutex>
 #include "lle/LowLevelEngine.h"
 #include "ee/EEWonNet.h"
 #include "ee/wonapi/WONLobbyResource.h"
@@ -15,6 +16,16 @@
 #include "ee/wonapi/WONLobbyDelayLoadImage.h"
 #include "ee/wonapi/WONComponentFlags.h"
 using namespace WONAPI;
+
+namespace {
+// Intentionally immortal: background WONAPI completion threads may still fire during process exit.
+std::mutex& DefaultWindowManagerLock()
+{
+    static std::mutex* sLock = new std::mutex();
+    return *sLock;
+}
+}
+
 // FUNCTION: WON 0x0072b660
 // Creates the window manager: registers the BMP and WIM decoders, becomes the default manager, sets standard colours
 WindowManager::WindowManager() {
@@ -24,7 +35,10 @@ WindowManager::WindowManager() {
     this->mLastLoseFocusTick=0;
     this->mImageDecoder.AddDecoder(new BMPDecoder,"bmp");
     this->mImageDecoder.AddDecoder(new WIMDecoder,"wim");
-    WindowManager::mDefaultWindowManager=this;
+    {
+        std::lock_guard<std::mutex> aLock(DefaultWindowManagerLock());
+        WindowManager::mDefaultWindowManager=this;
+    }
     this->mLastTimerTick=WONTickCount();
     this->mEndPopup=false;
     this->mDefaultWindow=NULL;this->mWindowCount=0;
@@ -75,6 +89,12 @@ WindowManager::WindowManager() {
 // Destroys the window manager after closing every open window
 WindowManager::~WindowManager()
 {
+	{
+		std::lock_guard<std::mutex> aLock(DefaultWindowManagerLock());
+		this->mIsValid = false;
+		if(WindowManager::mDefaultWindowManager == this)
+			WindowManager::mDefaultWindowManager = NULL;
+	}
 	this->CloseAllWindows();
 }
 
@@ -448,6 +468,11 @@ int WindowManager::MessageLoop()
 // Queues a window event and signals the event loop when asked or when no message loop is running
 void WindowManager::PostEvent(WindowEventBase *theEvent, bool needSignal)
 {
+	if(!this->mIsValid)
+	{
+		SmartPtr<WindowEventBase> aDrop(theEvent);
+		return;
+	}
 	WONAPI::AutoCrit aCrit(this->mDataCrit);
 	this->mWindowEventList.push_back(theEvent);
 	if(this->mCurMsgLoopDepth<=0)
@@ -457,6 +482,18 @@ void WindowManager::PostEvent(WindowEventBase *theEvent, bool needSignal)
 
 	if(needSignal)
 		this->Signal();
+}
+
+void WindowManager::PostEventToDefault(WindowEventBase *theEvent, bool needSignal)
+{
+	std::lock_guard<std::mutex> aLock(DefaultWindowManagerLock());
+	WindowManager* aManager = WindowManager::mDefaultWindowManager;
+	if(aManager != NULL && aManager->mIsValid)
+		aManager->PostEvent(theEvent, needSignal);
+	else
+	{
+		SmartPtr<WindowEventBase> aDrop(theEvent);
+	}
 }
 
 // FUNCTION: WON 0x0072e960

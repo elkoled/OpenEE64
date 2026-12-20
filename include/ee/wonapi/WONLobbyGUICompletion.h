@@ -29,11 +29,7 @@ inline void GUICompletion<ResultType>::Complete(ResultType result)
     if(PlatCurrentThreadId()==WONAPI::WindowManager::GetThreadId())
         this->mCompletion->Complete(result);
     else
-    {
-        WindowManager* manager=WONAPI::WindowManager::GetDefaultWindowManager();
-        if(manager!=NULL)
-            manager->PostEvent(new GUICompletionEvent<ResultType>(result.get(),this->mCompletion.get()));
-    }
+        WONAPI::WindowManager::PostEventToDefault(new GUICompletionEvent<ResultType>(result.get(),this->mCompletion.get()));
 }
 typedef GUICompletion<AsyncOpPtr> OpGUICompletion;
 }

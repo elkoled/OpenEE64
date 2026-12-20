@@ -28,11 +28,8 @@ void LobbyCompletionBase::Complete(AsyncOpPtr theParam)
     DWORD aThreadId = WONAPI::WindowManager::GetThreadId();
     if (PlatCurrentThreadId() == aThreadId)
         this->Run(theParam.get());
-    else {
-        WindowManager* aManager = WONAPI::WindowManager::GetDefaultWindowManager();
-        if (aManager != NULL)
-            aManager->PostEvent(new LobbyCompletionEvent(this, theParam.get()), true);
-    }
+    else
+        WONAPI::WindowManager::PostEventToDefault(new LobbyCompletionEvent(this, theParam.get()), true);
 }
 // FUNCTION: WON 0x00757e70
 // Runs the posted completion for its operation on the window thread

@@ -151,30 +151,42 @@ struct Registration {
     bool mArmed;
 };
 
-std::mutex sPollLock;
-std::map<int, Registration> sRegistrations;
-int sWakePipe[2] = {-1, -1};
-bool sPollStarted;
+struct PollState {
+    std::mutex mLock;
+    std::map<int, Registration> mRegistrations;
+    int mWakePipe[2] = {-1, -1};
+    bool mStarted = false;
+};
+
+// Intentionally immortal: PollThread is detached and WONAPI socket threads may still call Rearm/PlatSocketClose
+// during process exit, so destroying the mutex/map in C++ static teardown would abort on EINVAL.
+PollState& Poll()
+{
+    static PollState* sState = new PollState();
+    return *sState;
+}
 
 void Wake()
 {
-    if (sWakePipe[1] >= 0) {
+    PollState& theState = Poll();
+    if (theState.mWakePipe[1] >= 0) {
         char c = 0;
-        ssize_t theWritten = write(sWakePipe[1], &c, 1);
+        ssize_t theWritten = write(theState.mWakePipe[1], &c, 1);
         (void)theWritten;
     }
 }
 
 void* PollThread(void*)
 {
+    PollState& theState = Poll();
     std::vector<pollfd> theFds;
     for (;;) {
         theFds.clear();
-        pollfd theWake = {sWakePipe[0], POLLIN, 0};
+        pollfd theWake = {theState.mWakePipe[0], POLLIN, 0};
         theFds.push_back(theWake);
         {
-            std::lock_guard<std::mutex> theLock(sPollLock);
-            for (const auto& theEntry : sRegistrations)
+            std::lock_guard<std::mutex> theLock(theState.mLock);
+            for (const auto& theEntry : theState.mRegistrations)
                 if (theEntry.second.mArmed) {
                     pollfd theFd = {theEntry.first, POLLIN, 0};
                     theFds.push_back(theFd);
@@ -184,15 +196,15 @@ void* PollThread(void*)
             continue;
         if (theFds[0].revents & POLLIN) {
             char theBuffer[64];
-            while (read(sWakePipe[0], theBuffer, sizeof(theBuffer)) > 0) {
+            while (read(theState.mWakePipe[0], theBuffer, sizeof(theBuffer)) > 0) {
             }
         }
-        std::lock_guard<std::mutex> theLock(sPollLock);
+        std::lock_guard<std::mutex> theLock(theState.mLock);
         for (size_t i = 1; i < theFds.size(); i++) {
             if (!(theFds[i].revents & (POLLIN | POLLHUP | POLLERR)))
                 continue;
-            std::map<int, Registration>::iterator it = sRegistrations.find(theFds[i].fd);
-            if (it == sRegistrations.end() || !it->second.mArmed)
+            std::map<int, Registration>::iterator it = theState.mRegistrations.find(theFds[i].fd);
+            if (it == theState.mRegistrations.end() || !it->second.mArmed)
                 continue;   // closed or re-registered meanwhile
             it->second.mArmed = false;
             PlatEventSet(it->second.mEvent);
@@ -203,29 +215,31 @@ void* PollThread(void*)
 
 bool StartPollThread()
 {
-    if (sPollStarted)
+    PollState& theState = Poll();
+    if (theState.mStarted)
         return true;
-    if (pipe(sWakePipe) != 0)
+    if (pipe(theState.mWakePipe) != 0)
         return false;
     for (int i = 0; i < 2; i++) {
-        fcntl(sWakePipe[i], F_SETFL, fcntl(sWakePipe[i], F_GETFL) | O_NONBLOCK);
-        fcntl(sWakePipe[i], F_SETFD, FD_CLOEXEC);
+        fcntl(theState.mWakePipe[i], F_SETFL, fcntl(theState.mWakePipe[i], F_GETFL) | O_NONBLOCK);
+        fcntl(theState.mWakePipe[i], F_SETFD, FD_CLOEXEC);
     }
     pthread_t theThread;
     pthread_attr_t theAttributes;
     pthread_attr_init(&theAttributes);
     pthread_attr_setdetachstate(&theAttributes, PTHREAD_CREATE_DETACHED);
-    sPollStarted = pthread_create(&theThread, &theAttributes, PollThread, NULL) == 0;
+    theState.mStarted = pthread_create(&theThread, &theAttributes, PollThread, NULL) == 0;
     pthread_attr_destroy(&theAttributes);
-    return sPollStarted;
+    return theState.mStarted;
 }
 
 // a receive or accept on inSocket: arm its event again
 void Rearm(PlatSocket inSocket)
 {
-    std::lock_guard<std::mutex> theLock(sPollLock);
-    std::map<int, Registration>::iterator it = sRegistrations.find(Fd(inSocket));
-    if (it != sRegistrations.end() && !it->second.mArmed) {
+    PollState& theState = Poll();
+    std::lock_guard<std::mutex> theLock(theState.mLock);
+    std::map<int, Registration>::iterator it = theState.mRegistrations.find(Fd(inSocket));
+    if (it != theState.mRegistrations.end() && !it->second.mArmed) {
         it->second.mArmed = true;
         Wake();
     }
@@ -266,8 +280,9 @@ extern "C" PlatSocket PlatSocketOpen(PlatSocketType inType)
 extern "C" int PlatSocketClose(PlatSocket inSocket)
 {
     {
-        std::lock_guard<std::mutex> theLock(sPollLock);
-        if (sRegistrations.erase(Fd(inSocket)))
+        PollState& theState = Poll();
+        std::lock_guard<std::mutex> theLock(theState.mLock);
+        if (theState.mRegistrations.erase(Fd(inSocket)))
             Wake();
     }
     return close(Fd(inSocket)) == 0 ? 1 : FailErrno();
@@ -580,9 +595,10 @@ extern "C" int32_t PlatSocketRecvFrom(PlatSocket inSocket, void* outData, uint32
 
 extern "C" int PlatSocketSelectEvent(PlatSocket inSocket, PlatEvent* inEvent, uint32_t inMask)
 {
-    std::lock_guard<std::mutex> theLock(sPollLock);
+    PollState& theState = Poll();
+    std::lock_guard<std::mutex> theLock(theState.mLock);
     if (inMask == 0 || inEvent == NULL) {
-        sRegistrations.erase(Fd(inSocket));
+        theState.mRegistrations.erase(Fd(inSocket));
         Wake();
         return 1;
     }
@@ -595,7 +611,7 @@ extern "C" int PlatSocketSelectEvent(PlatSocket inSocket, PlatEvent* inEvent, ui
     if (theFlags < 0 || fcntl(Fd(inSocket), F_SETFL, theFlags | O_NONBLOCK) != 0)
         return FailErrno();
     Registration theRegistration = {inEvent, inMask, true};
-    sRegistrations[Fd(inSocket)] = theRegistration;
+    theState.mRegistrations[Fd(inSocket)] = theRegistration;
     Wake();
     return 1;
 }

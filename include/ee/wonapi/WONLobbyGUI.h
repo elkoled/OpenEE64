@@ -1984,6 +1984,7 @@ protected:
     bool CheckModalValid(); // checks the modal state
 public:
     static WindowManager* GetDefaultWindowManager() { return WindowManager::mDefaultWindowManager; }
+    static void PostEventToDefault(WindowEventBase* theEvent, bool needSignal = false);
     static DWORD GetThreadId() { return WindowManager::mThreadId; }
     WindowManager(); // 0x32b660; the class is 0x148 bytes
     virtual ~WindowManager(); //32bff0

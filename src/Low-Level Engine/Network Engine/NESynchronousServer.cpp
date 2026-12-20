@@ -416,7 +416,8 @@ void NESynchronousServer::ProcessCommunicationsTickResponse(NEMCommunicationsTic
 // Takes a local input from the server's player, unless paused in multiplayer, and passes it to the recorder
 long NESynchronousServer::ProcessLocalUserInput(NEMessage* inMessage, unsigned char inPlayer)
 {
-    if ((!this->mIsMultiplayerSession || !this->mIsGamePaused || inMessage->GetCanSendWhilePaused() == true) &&
+    if (this->mRecordPlayback != NULL &&
+        (!this->mIsMultiplayerSession || !this->mIsGamePaused || inMessage->GetCanSendWhilePaused() == true) &&
         inMessage->GetIsAvailableToSend() == true) {
         inMessage->SetOriginatingSlot(kSlotServer);
         inMessage->SetForSpecificSlot(inPlayer);

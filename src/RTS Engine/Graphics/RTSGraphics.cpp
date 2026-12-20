@@ -3,6 +3,9 @@
 // key chain starts at 0x11ab55). Unit flags: the exe's module set.
 #include <windows.h>
 #include <chrono>
+#ifndef _WIN32
+#include <time.h>
+#endif
 
 #include "lle/LowLevelEngine.h"
 #include "lle/UConfig.h"
@@ -161,10 +164,14 @@ static void RTSFrameReady()
         return;
     double theNow = RTSFrameNow();
     while (theNow < sFrameSlot) {
+        double theRemain = sFrameSlot - theNow;
 #ifdef _WIN32
-        Sleep(0);
+        Sleep(theRemain > 0.002 ? 1 : 0);
 #else
-        PlatSleep(0);
+        if (theRemain > 0.0015)
+            PlatSleep(1);
+        else
+            PlatSleep(0);
 #endif
         theNow = RTSFrameNow();
     }
@@ -222,7 +229,9 @@ unsigned long RTSGraphics::Main(void* inGraphics)
 #ifdef _WIN32
                 Sleep(0);
 #else
-                PlatSleep(0);
+                // Avoid a 100%-CPU sched_yield spin on macOS/POSIX that starves background audio/UI apps.
+                struct timespec thePause = {0, 150000};
+                nanosleep(&thePause, NULL);
 #endif
                 double theGone = RTSFrameNow() - theStart;
                 if (theGone >= 0.002 || (theGone >= 0.00015 && TSReadWriteLock::GetWritersWaiting() == 0))

@@ -819,6 +819,8 @@ extern "C" long NPIMPublish(const UString& inName, const UWideString& inAddress,
             *outHandle = theServer;
             gSocket7280 = PlatSocketOpen(PLAT_SOCKET_STREAM);
             if (gSocket7280 != PLAT_SOCKET_INVALID && PlatSocketSetNonBlocking(gSocket7280, 1)) {
+                // Allow immediate re-bind of port 33335 when re-hosting while a prior connection is in TIME_WAIT
+                PlatSocketSetReuseAddress(gSocket7280, 1);
                 PlatSockAddrIn theLocal;
                 memset(&theLocal, 0, sizeof(theLocal));
                 theLocal.mFamily = PLAT_AF_INET;

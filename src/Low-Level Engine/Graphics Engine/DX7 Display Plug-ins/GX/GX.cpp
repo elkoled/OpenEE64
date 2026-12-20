@@ -1711,6 +1711,9 @@ void GXSurfaceData::Present(GXSurfaceData* inSource, bool inWait)
     theCore.Submit();
     double thePresentStart = FramesOn() ? FrameNow() : 0.0;
     wgpuSurfacePresent(this->mSwapChain);
+    // Drain completed GPU submissions and staging belts once per frame without blocking so wgpu-native does not
+    // accumulate unbounded command/buffer state across long sessions (notably on macOS Metal).
+    wgpuDevicePoll(theCore.mDevice, 0, NULL);
     wgpuTextureViewRelease(theView);
     wgpuTextureRelease(theTexture.texture);
     if (FramesOn())
