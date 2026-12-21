@@ -518,8 +518,11 @@ void EEWorld::ReplacePlayer(unsigned long inIndex, unsigned long inMajorVersion,
     theOld->RemoveKilledUnits();
     theOld->ReleasePendingUnits();
     unsigned long i;
-    for (i = 0; i < this->mQueuedPlacements.size(); i++)
+    for (i = 0; i < this->mQueuedPlacements.size(); i++) {
         this->mQueuedPlacements[i].mUnit->Dereference();
+        if (this->mQueuedPlacements[i].mInsertAfter != NULL)
+            this->mQueuedPlacements[i].mInsertAfter->Dereference();
+    }
     this->mQueuedPlacements.clear();
     for (i = 0; i < this->mNumPlayers; i++) {
         unsigned long j;
@@ -657,8 +660,11 @@ void EEWorld::RemoveAllUnits()
         thePlayer->RemoveKilledUnits();
         thePlayer->ReleasePendingUnits();
     }
-    for (unsigned long i = 0; i < this->mQueuedPlacements.size(); i++)
+    for (unsigned long i = 0; i < this->mQueuedPlacements.size(); i++) {
         this->mQueuedPlacements[i].mUnit->Dereference();
+        if (this->mQueuedPlacements[i].mInsertAfter != NULL)
+            this->mQueuedPlacements[i].mInsertAfter->Dereference();
+    }
     this->mQueuedPlacements.clear();
     this->mUnits.mFirst = NULL;
     if (theWasClear)
@@ -1852,12 +1858,12 @@ void EEWorld::NotifyPlayersLoaded(unsigned long inMajorVersion, unsigned long in
 void EEWorld::ResortUnit(RTSUnit* inUnit)
 {
     EEComplexUnit* theComplex = static_cast<EEUnit*>(inUnit)->mComplexUnit;
-    if (theComplex == NULL)
+    if (theComplex == NULL || !theComplex->mIsValid || theComplex->mTileNode == NULL)
         return;
     EEUnit* thePrev = static_cast<EEUnit*>(theComplex->mTileNode->mPrev);
     RTSDummyUnit* theDummy = RTSDummyHead(thePrev);
     EEUnit* theNext = static_cast<EEUnit*>(theComplex->mTileNode->mNext);
-    if (theDummy != NULL && theNext == NULL)
+    if ((thePrev == NULL && theNext == NULL) || (theDummy != NULL && theNext == NULL))
         return;
     theComplex->Unlink();
     EEUnit* theAt;
@@ -1996,12 +2002,18 @@ void EEWorld::PlaceQueuedUnits()
         long theX = theUnit->mTileX;
         theUnit->mUnitClass->AddToTile(theUnit);
         gMiniMap->MoveUnit(theUnit, -10000, -10000, theUnit->mTileX, theUnit->mTileY);
-        if (theUnit->mTileNode == NULL)
+        if (theUnit->mTileNode == NULL || !theUnit->mIsValid)
             continue;
         if (theUnit->mTile != NULL) {
             theUnit->mUnitClass->AddToRegion(theUnit);
             if (theUnit->mUnitClass->mInfluence != 0)
                 this->mInfluenceTable->AddUnit(theUnit, theUnit->mTileX, theUnit->mTileY);
+        }
+        // Unlink before searching mUnits and validate theAt so invalidated/detached units can never corrupt mUnits into a cycle.
+        theUnit->Unlink();
+        if (theAt != NULL && (theAt == theUnit || !theAt->mIsValid || theAt->mTileNode == NULL ||
+                              (theAt->mTileNode->mPrev == NULL && theAt->mTileNode->mNext == NULL))) {
+            theAt = NULL;
         }
         if (theAt == NULL) {
             RTSUnit* theHead = reinterpret_cast<RTSUnit*>(&this->mUnits);

@@ -135,6 +135,8 @@ void RTSWorld::FlushQueuedPlacements()
     this->PlaceQueuedUnits();
     for (unsigned long i = 0; i < this->mQueuedPlacements.size(); i++) {
         this->mQueuedPlacements[i].mUnit->Dereference();
+        if (this->mQueuedPlacements[i].mInsertAfter != NULL)
+            this->mQueuedPlacements[i].mInsertAfter->Dereference();
     }
     this->mQueuedPlacements.clear();
 }
@@ -145,6 +147,8 @@ void RTSWorld::AddUnitEntry(RTSUnit* inUnit, RTSUnit* inInsertAfter)
 {
     RTSWorldUnitEntry theEntry;
     inUnit->Reference();
+    if (inInsertAfter != NULL)
+        inInsertAfter->Reference();
     theEntry.mUnit = inUnit;
     theEntry.mInsertAfter = inInsertAfter;
     this->mQueuedPlacements.push_back(theEntry);

@@ -61,8 +61,11 @@ EE_OVERRIDABLE(simulation)
 void RTSUnit::FreeNode()
 {
     ESVERIFY_AT(this->mIsValid == false, 119);
-    delete this->mTileNode;
-    this->mTileNode = NULL;
+    if (this->mTileNode != NULL) {
+        this->Unlink();
+        delete this->mTileNode;
+        this->mTileNode = NULL;
+    }
     this->mIsNodeFreed = true;
 }
 
@@ -142,6 +145,8 @@ void RTSUnit::InsertAfter(RTSUnit* inUnit)
 // Moves the unit in a tile's unit chain to after another unit or to the front after the chain's dummy head
 void RTSUnit::Link(RTSUnit* inUnit)
 {
+    if (inUnit == NULL || inUnit == this || this->mTileNode == NULL)
+        return;
     this->Unlink();
     RTSDummyUnit* theHead = RTSDummyHead(inUnit);
     if (theHead != NULL) {
