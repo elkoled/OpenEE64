@@ -5,6 +5,8 @@
 // flag-guarded single copy allocates differently).
 #include <windows.h>
 
+#include <mutex>
+
 #include "lle/LowLevelEngine.h"
 #include "lle/NEMessage.h"
 #include "lle/NETimestampedMessage.h"
@@ -64,6 +66,8 @@ NESynchronousClient::NESynchronousClient()
 // Destroys the client: releases the last tick response, stops game search and frees threads, events and locks
 NESynchronousClient::~NESynchronousClient()
 {
+    // Unregister and close all sockets before destroying the events watched by the POSIX poll thread.
+    this->Disconnect();
     if (this->mLastCommunicationsTickResponse != NULL)
         this->mLastCommunicationsTickResponse->Dereference();
     this->SearchForGame(false);
@@ -95,10 +99,17 @@ long NESynchronousClient::Connect(const UString& inName, const UString& inHost, 
                               this->GetConnectTimeout());
 }
 
+static std::mutex& XferConnectionLock()
+{
+    static std::mutex* sLock = new std::mutex();
+    return *sLock;
+}
+
 // FUNCTION: LLE 0x10046540
 // Opens the file-transfer connection when connected; always returns not-open, whatever the outcome
 long NESynchronousClient::ConnectForXfer()
 {
+    std::lock_guard<std::mutex> theGuard(XferConnectionLock());
     if (this->mConnection != NULL)
         this->mProtocol->ConnectForXfer((const NEConnection*&)this->mConnection, 1, this->mXferIncomingAvailableEvent, this->mXferConnection);
     return kErrorNotOpen;
@@ -121,6 +132,7 @@ long NESynchronousClient::Disconnect()
 // Closes the file-transfer connection; returns the close result, or already-exists if there was none
 long NESynchronousClient::DisconnectFromXfer()
 {
+    std::lock_guard<std::mutex> theGuard(XferConnectionLock());
     long theResult = kErrorAlreadyExists;
     if (this->mXferConnection != NULL) {
         theResult = this->mXferConnection->Close();
@@ -317,12 +329,20 @@ void NESynchronousClient::ProcessCommunicationsTickMessage(NEMCommunicationsTick
             theResponse = new NEMCommunicationsTickResponse(this->mNumberOfCTsProcessedInPhysics, theTick,
                                                             this->GetAveragePhysicsUpdateTime());
             this->mOutgoingMessagesLock->Enter();
-            if (!this->IsPlaybackRecordingSession())
+            if (!this->IsPlaybackRecordingSession()) {
+                unsigned long thePayloadBudget = theResponse->ExportSize();
                 while (this->mOutgoingMessages.size() > 0) {
-                    if (theResponse->AddPlayerInput(this->mOutgoingMessages.front()) != kErrorOK)
+                    NEMessage* theNext = this->mOutgoingMessages.front();
+                    unsigned long theNextSize = theNext->ExportSize();
+                    // Keep the tick response safely within the server's 512-byte UDP receive buffer (0x200).
+                    if (theResponse->GetNumberOfPlayerInputs() > 0 && thePayloadBudget + theNextSize + 0x10 > 0x1f0)
                         break;
+                    if (theResponse->AddPlayerInput(theNext) != kErrorOK)
+                        break;
+                    thePayloadBudget += theNextSize;
                     this->mOutgoingMessages.pop_front();
                 }
+            }
             this->mOutgoingMessagesLock->Leave();
             if (this->mLastCommunicationsTickResponse != NULL)
                 this->mLastCommunicationsTickResponse->Dereference();
@@ -456,6 +476,8 @@ unsigned long NESynchronousClient::Receive(void* inClientObject)
                         if (gNEClientDatagramHook != NULL &&
                             gNEClientDatagramHook(theClient->mConnection, theBuffer, theLength))
                             continue;
+                        if (theLength < 2)
+                            continue;
                         theMessage = NEMessage::ConvertMemoryToMessage(theBuffer);
                         if (theMessage != NULL) {
                             theClient->mIncomingMessagesLock->Enter();
@@ -486,13 +508,41 @@ unsigned long NESynchronousClient::Receive(void* inClientObject)
             theExit = true;
             break;
         case 2:
+            theClient->mXferIncomingAvailableEvent->Clear();
+            if (theXferBuffer == NULL)
+                theXferBuffer = new unsigned char[NEMXferMessage::StaticExportSize()];
+            theReceived = 0;
+            {
+                std::lock_guard<std::mutex> theGuard(XferConnectionLock());
+                NEConnection* theXferConn = theClient->mXferConnection;
+                if (theXferConn == NULL) {
+                    theResult = kErrorNotOpen;
+                } else {
+                    theResult = theClient->XferReceive(NEMXferMessage::StaticExportSize() - theXferReceived,
+                                                       theXferBuffer + theXferReceived, theReceived);
+                    if (theResult != kErrorOK && theResult != 7 && theClient->mXferConnection == theXferConn) {
+                        theClient->mXferConnection->Close();
+                        theClient->mXferConnection = NULL;
+                    }
+                }
+            }
+            if (theResult != kErrorOK) {
+                if (theResult != 7) {   // 7 == kNPIMWouldBlock
+                    // Peer closed or errored the TCP xfer stream: abort partial file and release buffer.
+                    if (theFile != NULL) {
+                        theFile->Close();
+                        theFile->Delete();
+                        delete theFile;
+                        theFile = NULL;
+                    }
+                    delete [] theXferBuffer;
+                    theXferBuffer = NULL;
+                    theXferReceived = 0;
+                }
+                break;
+            }
             theTimeout = 10000;
             theElapsed = 0;
-            theClient->mXferIncomingAvailableEvent->Clear();
-            if (theXferReceived == 0)
-                theXferBuffer = new unsigned char[NEMXferMessage::StaticExportSize()];
-            theClient->XferReceive(NEMXferMessage::StaticExportSize() - theXferReceived,
-                                   theXferBuffer + theXferReceived, theReceived);
 
             theXferReceived += theReceived;
             if (theXferReceived > NEMXferMessage::StaticExportSize()) {
@@ -500,6 +550,7 @@ unsigned long NESynchronousClient::Receive(void* inClientObject)
             } else if (theXferReceived == NEMXferMessage::StaticExportSize()) {
                 NEMXferMessage* theXferMessage = new NEMXferMessage(theXferBuffer);
                 delete [] theXferBuffer;
+                theXferBuffer = NULL;
                 theXferReceived = 0;
                 switch (theXferMessage->GetID()) {
                 case 0:
@@ -570,6 +621,14 @@ unsigned long NESynchronousClient::Receive(void* inClientObject)
             theLastTime = TMGetTime();
         }
     } while (!theExit);
+    if (theFile != NULL) {
+        theFile->Close();
+        theFile->Delete();
+        delete theFile;
+        theFile = NULL;
+    }
+    delete [] theXferBuffer;
+    theXferBuffer = NULL;
     theClient->mReceiveThreadFinishedEvent->Set();
     return 0;
 }
@@ -586,8 +645,21 @@ void NESynchronousClient::RecordPlaybackCallback(NEMessage* inMessage, void* inT
     else if (theTick > theClient->mLastPlaybackTick) {
         theClient->mLastPlaybackTick = theTick;
         theClient->ProcessMessage(inMessage);
-    } else
+    } else {
+        // Re-ACK resent Pause/Unpause messages if the first ACK was lost over UDP so the host does not stall.
+        if (theTick == theClient->mLastPlaybackTick) {
+            if (inMessage->GetType() == kNetMessagePauseGame) {
+                NEMessage* theResponse = new NEMPauseGameResponse(static_cast<NEMPauseGame*>(inMessage)->GetUniqueID());
+                theResponse->SetOriginatingSlot(theClient->mMySendToSlot);
+                theClient->SendAMessage(theResponse);
+            } else if (inMessage->GetType() == kNetMessageUnPauseGame) {
+                NEMessage* theResponse = new NEMUnPauseGameResponse(static_cast<NEMUnPauseGame*>(inMessage)->GetUniqueID());
+                theResponse->SetOriginatingSlot(theClient->mMySendToSlot);
+                theClient->SendAMessage(theResponse);
+            }
+        }
         inMessage->Dereference();
+    }
 }
 
 // FUNCTION: LLE 0x10047195

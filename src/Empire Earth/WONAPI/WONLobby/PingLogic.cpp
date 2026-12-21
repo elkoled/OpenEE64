@@ -65,8 +65,8 @@ WONStatus PingGameOp::CheckResponse(ReadBuffer& inBuffer)
 {
     if (inBuffer.ReadByte() != 8)
         return WS_None; // not a reply to this request
-    if (inBuffer.ReadShort() != this->mRequestId)
-        return WS_None; // the signed ReadShort is compared with the unsigned member
+    if (static_cast<unsigned short>(inBuffer.ReadShort()) != this->mRequestId)
+        return WS_None; // compare unsigned 16-bit request IDs properly above 32767
     unsigned long aStart = this->mStartTime;
     this->mPing = WONTickCount() - aStart;
     this->mReplyFlags = 0;

@@ -151,8 +151,8 @@ void LobbyPersistentData::LoadGlobalPrefs()
         this->mLobbySoundEffects = this->mSavedLobbySoundEffects = aReader.ReadByte() != 0;
         ::LobbyGlobal_ButtonClick_Sound->SetMuted(!this->mLobbySoundEffects);
         this->mLobbyMusic = this->mSavedLobbyMusic = aReader.ReadByte() != 0;
-        // The network adapter is stored as its numeric IPv4 address; the click sound is used without a null check
-        this->mNetworkAdapter = aReader.ReadLong();
+        // The network adapter is stored as its numeric IPv4 address; zero-extend on LP64 so 192.168.x.x matches enumerated adapters
+        this->mNetworkAdapter = static_cast<long>(static_cast<uint32_t>(aReader.ReadLong()));
     }
     catch (FileReaderException&)
     {

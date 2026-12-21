@@ -6,6 +6,8 @@
 // -> PlatSocketLastError (Winsock's numbering on every system), the WSAEVENT the engine passes -> its TSEvent.
 #include <stddef.h>
 #include <string.h>
+#include <atomic>
+#include <set>
 #include <vector>
 
 #include "platform/wintypes.h"   // the Windows types the engine headers use (on Windows <windows.h>, as before)
@@ -208,6 +210,9 @@ bool gValid;                                     // 0x72f8
 // Port: both start invalid (were 0: on Win32 socket 0 and INVALID_SOCKET both fail with WSAENOTSOCK; a POSIX
 // fd 0 is stdin, which NPIMCloseConnection would close and NPIMXferReceive read before any xfer connection)
 PlatSocket gXferSocket = PLAT_SOCKET_INVALID;    // 0x72d4
+static std::vector<TCPServer*> gActiveServers;   // tracks live servers so NPIMCloseConnection clears mConnections pointers safely
+static std::set<TCPConnection*> gLiveXferConns;  // tracks live server-accepted xfer connections so reset/replace + CloseConnection never double-frees
+static std::atomic<bool> gXferResetting(false);  // interrupts stalled NPIMXferSendTo retry loops on reset/close
 PlatSocket gSocket7280 = PLAT_SOCKET_INVALID;    // 0x7280 (role unknown)
 TSCriticalSection* gDetectedGamesLock;           // 0x726c
 TSCriticalSection* gSocketLock;                    // 0x729c (role unknown)
@@ -253,6 +258,9 @@ extern "C" long NPIMAccept(TCPServer** inHandle, TCPConnection** outConnection)
             TCPConnection* theConnection = new TCPConnection;
             theConnection->mSocket = theSocket;
             theConnection->mState = 1;
+            gXferLock->Enter();
+            gLiveXferConns.insert(theConnection);
+            gXferLock->Leave();
             *outConnection = theConnection;
             return kNPIMOK;
         }
@@ -271,25 +279,46 @@ extern "C" long NPIMAcceptForXfer(TCPServer** inHandle, TCPConnection** outConne
     long theResult;
     PlatSockAddrIn theAddress;
     gXferLock->Enter();
+    if (gSocket7280 == PLAT_SOCKET_INVALID) {
+        gXferLock->Leave();
+        return kNPIMUnavailable;
+    }
     PlatSocket theSocket = PlatSocketAccept(gSocket7280, &theAddress);
     if (theSocket != PLAT_SOCKET_INVALID) {
         TCPServer* theServer = *inHandle;
-        unsigned long i;
-        for (i = 0; i < theServer->mClients.size(); i++) {
+        if (theServer->mConnections.size() < theServer->mClients.size())
+            theServer->mConnections.resize(theServer->mClients.size(), NULL);
+        // Prefer a matching client slot that does not yet have an xfer connection (supports multiple players behind one NAT).
+        unsigned long theMatch = theServer->mClients.size();
+        for (unsigned long i = 0; i < theServer->mClients.size(); i++) {
             PlatSockAddrIn* theClient = theServer->mClients[i];
             if (theAddress.mFamily == theClient->mFamily && theClient->mPort != 0
-                && theAddress.mAddress == theClient->mAddress)
-                break;
+                && theAddress.mAddress == theClient->mAddress) {
+                if (theMatch == theServer->mClients.size())
+                    theMatch = i;
+                if (theServer->mConnections[i] == NULL) {
+                    theMatch = i;
+                    break;
+                }
+            }
         }
-        if (i == theServer->mClients.size()) {
+        if (theMatch == theServer->mClients.size()) {
             PlatSocketClose(theSocket);
             theResult = 13;
         } else {
+            if (theServer->mConnections[theMatch] != NULL) {
+                TCPConnection* theOld = theServer->mConnections[theMatch];
+                if (theOld->mSocket != PLAT_SOCKET_INVALID)
+                    PlatSocketClose(theOld->mSocket);
+                gLiveXferConns.erase(theOld);
+                delete theOld;
+            }
             TCPConnection* theConnection = new TCPConnection;
             theConnection->mSocket = theSocket;
             theConnection->mState = 1;
+            gLiveXferConns.insert(theConnection);
             *outConnection = theConnection;
-            theServer->mConnections[i] = theConnection;
+            theServer->mConnections[theMatch] = theConnection;
             theResult = kNPIMOK;
         }
     } else {
@@ -335,65 +364,117 @@ extern "C" long NPIMActivate()
 }
 
 // FUNCTION: TCP 0x100013a6
-// Closes and frees a connection, then also closes the shared xfer listen socket; native error if either close fails
+// Closes and frees a connection without disturbing the server's shared xfer listener socket
 extern "C" long NPIMCloseConnection(TCPConnection** ioConnection)
 {
     long theResult;
     TCPConnection* theConnection = *ioConnection;
-    if (theConnection != NULL && PlatSocketClose(theConnection->mSocket)) {
+    if (theConnection != NULL) {
+        bool theAlreadyFreed = false;
+        if (gXferLock != NULL) {
+            gXferLock->Enter();
+            for (size_t s = 0; s < gActiveServers.size(); s++) {
+                TCPServer* theServer = gActiveServers[s];
+                for (size_t i = 0; i < theServer->mConnections.size(); i++) {
+                    if (theServer->mConnections[i] == theConnection)
+                        theServer->mConnections[i] = NULL;
+                }
+            }
+            theAlreadyFreed = (gLiveXferConns.erase(theConnection) == 0);
+            gXferLock->Leave();
+        }
+        if (theAlreadyFreed) {
+            *ioConnection = NULL;
+            return kNPIMOK;
+        }
+        PlatSocket theSocket = theConnection->mSocket;
+        if (theSocket == gXferSocket)
+            gXferSocket = PLAT_SOCKET_INVALID;
+        bool theClosed = (theSocket == PLAT_SOCKET_INVALID) || (PlatSocketClose(theSocket) != 0);
         delete theConnection;
         *ioConnection = NULL;
-        theResult = kNPIMOK;
+        if (theClosed) {
+            theResult = kNPIMOK;
+        } else {
+            ESRecordNativeError(PlatSocketLastError());
+            ESGetNativeError();
+            theResult = kNPIMNativeError;
+        }
     } else {
-        ESRecordNativeError(PlatSocketLastError());
-        ESGetNativeError();
-        theResult = kNPIMNativeError;
-    }
-    if (!PlatSocketClose(gSocket7280)) {
-        ESRecordNativeError(PlatSocketLastError());
-        ESGetNativeError();
-        theResult = kNPIMNativeError;
+        theResult = kNPIMOK;
     }
     return theResult;
 }
 
 // FUNCTION: TCP 0x1000140e
-// Closes the server's stream, datagram and xfer listen sockets; frees the server only when every close succeeded
+// Closes the server's stream, datagram and xfer listen sockets and frees the server
 extern "C" long NPIMCloseServer(TCPServer** ioServer)
 {
     long theResult = kNPIMOK;
     TCPServer* theServer = *ioServer;
-    if (theServer->mFlags.mListening == 1 && !PlatSocketClose(theServer->mSocket)) {
-        ESRecordNativeError(PlatSocketLastError());
-        ESGetNativeError();
-        theResult = kNPIMNativeError;
+    if (theServer == NULL)
+        return kNPIMOK;
+    gXferResetting.store(true);
+    if (theServer->mFlags.mListening == 1 && theServer->mSocket != PLAT_SOCKET_INVALID) {
+        if (!PlatSocketClose(theServer->mSocket)) {
+            ESRecordNativeError(PlatSocketLastError());
+            ESGetNativeError();
+            theResult = kNPIMNativeError;
+        }
+        theServer->mSocket = PLAT_SOCKET_INVALID;
     }
-    if (theServer->mFlags.mXfer == 1 && !PlatSocketClose(theServer->mXferSocket)) {
-        ESRecordNativeError(PlatSocketLastError());
-        ESGetNativeError();
-        theResult = kNPIMNativeError;
+    if (theServer->mFlags.mXfer == 1 && theServer->mXferSocket != PLAT_SOCKET_INVALID) {
+        NEHolePunch::HostClose(theServer->mXferSocket);
+        if (!PlatSocketClose(theServer->mXferSocket)) {
+            ESRecordNativeError(PlatSocketLastError());
+            ESGetNativeError();
+            theResult = kNPIMNativeError;
+        }
+        theServer->mXferSocket = PLAT_SOCKET_INVALID;
     }
-    if (!PlatSocketClose(gSocket7280)) {
-        ESRecordNativeError(PlatSocketLastError());
-        ESGetNativeError();
-        theResult = kNPIMNativeError;
+    if (gSocket7280 != PLAT_SOCKET_INVALID) {
+        if (!PlatSocketClose(gSocket7280)) {
+            ESRecordNativeError(PlatSocketLastError());
+            ESGetNativeError();
+            theResult = kNPIMNativeError;
+        }
+        gSocket7280 = PLAT_SOCKET_INVALID;
     }
-    if (theResult == kNPIMOK) {
-        delete theServer;
-        *ioServer = NULL;
-    }
+    delete theServer;
+    *ioServer = NULL;
+    gXferResetting.store(false);
     return theResult;
 }
 
 // FUNCTION: TCP 0x100014c3
-// Destroys the server, freeing every client address and xfer connection it holds
+// Destroys the server, freeing every client address and closing/freeing every xfer connection it holds
 TCPServer::~TCPServer()
 {
+    if (gXferLock != NULL) {
+        gXferLock->Enter();
+        for (size_t s = 0; s < gActiveServers.size(); s++) {
+            if (gActiveServers[s] == this) {
+                gActiveServers.erase(gActiveServers.begin() + s);
+                break;
+            }
+        }
+        gXferLock->Leave();
+    }
     unsigned long i;
     for (i = 0; i < this->mClients.size(); i++)
         delete this->mClients[i];
-    for (i = 0; i < this->mConnections.size(); i++)
-        delete this->mConnections[i];
+    for (i = 0; i < this->mConnections.size(); i++) {
+        if (this->mConnections[i] != NULL) {
+            if (this->mConnections[i]->mSocket != PLAT_SOCKET_INVALID)
+                PlatSocketClose(this->mConnections[i]->mSocket);
+            if (gXferLock != NULL) {
+                gXferLock->Enter();
+                gLiveXferConns.erase(this->mConnections[i]);
+                gXferLock->Leave();
+            }
+            delete this->mConnections[i];
+        }
+    }
 }
 
 // DEVIATION: not in the original (NEHolePunch.h): ResolveAddress's socket was bound by the hole punching exchange
@@ -432,6 +513,9 @@ extern "C" long NPIMConnect(const UString& inName, const UString& inHost, const 
                     theConnection->mState = inType;
                     theConnection->mSocket = theSocket;
                     memcpy(&theConnection->mAddress, &theAddress, sizeof(theAddress));
+                    gXferLock->Enter();
+                    gLiveXferConns.insert(theConnection);
+                    gXferLock->Leave();
                     *outConnection = theConnection;
                     theResult = kNPIMOK;
                 } else {
@@ -450,33 +534,58 @@ extern "C" long NPIMConnect(const UString& inName, const UString& inHost, const 
 }
 
 // FUNCTION: TCP 0x1000164d
-// Opens the file-transfer stream connection to the host on port 33335 (13 for a bad mode or no host)
+// Opens the file-transfer stream connection to the host on port 33335 (13 for a bad mode or no host).
+// Uses a bounded non-blocking connect (2 s) so a filtered TCP 33335 never stalls a successful UDP hole-punched join.
 extern "C" long NPIMConnectForXfer(TCPHost** inHost, long inMode, TSEvent* inEvent,
                                    TCPConnection** outConnection)
 {
     TCPHost* theHost = *inHost;
     if (inMode != 1 || theHost == NULL)
         return 13;
-    gXferSocket = PlatSocketOpen(PLAT_SOCKET_STREAM);
     if (gXferSocket != PLAT_SOCKET_INVALID) {
+        PlatSocketClose(gXferSocket);
+        gXferSocket = PLAT_SOCKET_INVALID;
+    }
+    PlatSocket theSocket = PlatSocketOpen(PLAT_SOCKET_STREAM);
+    if (theSocket != PLAT_SOCKET_INVALID) {
         PlatSockAddrIn theAddress;
+        memset(&theAddress, 0, sizeof(theAddress));
         theAddress.mFamily = PLAT_AF_INET;
         theAddress.mPort = PlatHostToNet16(33335);
         theAddress.mAddress = theHost->mAddress;
-        if (PlatSocketConnect(gXferSocket, &theAddress)) {
+        bool theConnected = false;
+        if (PlatSocketSetNonBlocking(theSocket, 1)) {
+            if (PlatSocketConnect(theSocket, &theAddress)) {
+                theConnected = true;
+            } else if (PlatSocketLastError() == PLAT_SOCK_EWOULDBLOCK) {
+                int32_t theReady = PlatSocketWait(theSocket, PLAT_SOCKET_WAIT_WRITE | PLAT_SOCKET_WAIT_EXCEPT, 2000);
+                if (theReady > 0 && (theReady & PLAT_SOCKET_WAIT_WRITE) && !(theReady & PLAT_SOCKET_WAIT_EXCEPT)
+                    && PlatSocketGetError(theSocket) == 0) {
+                    theConnected = true;
+                }
+            }
+        }
+        if (theConnected) {
+            gXferSocket = theSocket;
             TCPConnection* theConnection = new TCPConnection;
             theConnection->mState = 1;
             theConnection->mSocket = gXferSocket;
             memcpy(&theConnection->mAddress, &theAddress, sizeof(theAddress));
+            gXferLock->Enter();
+            gLiveXferConns.insert(theConnection);
+            gXferLock->Leave();
             *outConnection = theConnection;
             PlatSocketSelectEvent(gXferSocket, inEvent->mHandle, PLAT_SOCKET_EVENT_READ);
             return kNPIMOK;
         }
+        ESRecordNativeError(PlatSocketLastError());
+        ESGetNativeError();
+        PlatSocketClose(theSocket);
+        return kNPIMNativeError;
     }
     ESRecordNativeError(PlatSocketLastError());
     ESGetNativeError();
     return kNPIMNativeError;
-    return 13;
 }
 
 // FUNCTION: TCP 0x10001714
@@ -817,6 +926,13 @@ extern "C" long NPIMPublish(const UString& inName, const UWideString& inAddress,
             theServer->mName = inName;
             theServer->mAddress = inAddress;
             *outHandle = theServer;
+            gXferLock->Enter();
+            gActiveServers.push_back(theServer);
+            gXferLock->Leave();
+            if (gSocket7280 != PLAT_SOCKET_INVALID) {
+                PlatSocketClose(gSocket7280);
+                gSocket7280 = PLAT_SOCKET_INVALID;
+            }
             gSocket7280 = PlatSocketOpen(PLAT_SOCKET_STREAM);
             if (gSocket7280 != PLAT_SOCKET_INVALID && PlatSocketSetNonBlocking(gSocket7280, 1)) {
                 // Allow immediate re-bind of port 33335 when re-hosting while a prior connection is in TIME_WAIT
@@ -834,11 +950,26 @@ extern "C" long NPIMPublish(const UString& inName, const UWideString& inAddress,
                     ESRecordNativeError(PlatSocketLastError());
                     theResult = kNPIMNativeError;
                     PlatSocketClose(gSocket7280);
+                    gSocket7280 = PLAT_SOCKET_INVALID;
                 }
             } else {
                 ESRecordNativeError(PlatSocketLastError());
                 theResult = kNPIMNativeError;
-                PlatSocketClose(gSocket7280);
+                if (gSocket7280 != PLAT_SOCKET_INVALID) {
+                    PlatSocketClose(gSocket7280);
+                    gSocket7280 = PLAT_SOCKET_INVALID;
+                }
+            }
+            if (theResult != kNPIMOK) {
+                // Clean up already-registered stream/UDP sockets so no PollThread registration outlives the caller's events.
+                if (theServer->mSocket != PLAT_SOCKET_INVALID)
+                    PlatSocketClose(theServer->mSocket);
+                if (theServer->mXferSocket != PLAT_SOCKET_INVALID) {
+                    NEHolePunch::HostClose(theServer->mXferSocket);
+                    PlatSocketClose(theServer->mXferSocket);
+                }
+                delete theServer;
+                *outHandle = NULL;
             }
         } else {
             if (theServer->mSocket != PLAT_SOCKET_INVALID)
@@ -1054,70 +1185,79 @@ extern "C" long NPIMReceiveFrom(TCPServer** inHandle, unsigned long inSize, char
         PlatSockAddrIn theFrom;
         int theCount = PlatSocketRecvFrom(theServer->mXferSocket, outBuffer, inSize, &theFrom);
         if (theCount != 0 && theCount != -1) {
-            // DEVIATION: a joiner the hole punching host opens the way to is heard from (NEHolePunch.h)
-            NEHolePunch::Arrived(theFrom.mAddress);
-            theKey = outBuffer[0];
-            theData = outBuffer + 1;
-            Encipher((unsigned char*)theData, theCount - 1, theKey);
-            if (theCount == sizeof(GameQuery) && *theData == 0x15) {
+            if (theCount < 2) {
+                // Ignore 1-byte NAT hole-punch probes cleanly instead of passing them to the message decoder.
                 *outReceived = 0;
                 theResult = kNPIMWouldBlock;
-                if (strcmp(((GameQuery*)outBuffer)->mName, theServer->mName) == 0 &&
-                    theServer->mAllowNewConnections == true && theServer->mFlag55 == false &&
-                    theServer->mAnnounce == true) {
-                    PlatSocket theSocket = PlatSocketOpen(PLAT_SOCKET_DGRAM);
-                    if (theSocket != PLAT_SOCKET_INVALID) {
-                        thePacket.mType = 0x16;
-                        strcpy(thePacket.mName, theServer->mName);
-                        strcpy(thePacket.mAddress, theServer->mAddress);
-                        theKey = (unsigned char)(gRandom->Generate() * 254.0f + 1.0f);
-                        memcpy(&thePacket, &theKey, 1);
-                        Encipher(&thePacket.mType, sizeof(thePacket) - 1, theKey);
-                        theFrom.mPort = PlatHostToNet16(33334);
-                        if (PlatSocketSendTo(theSocket, &thePacket, sizeof(thePacket), &theFrom) == -1) {
+            } else {
+                // DEVIATION: a joiner the hole punching host opens the way to is heard from (NEHolePunch.h)
+                if (theCount >= 4)
+                    NEHolePunch::Arrived(theFrom.mAddress);
+                theKey = outBuffer[0];
+                theData = outBuffer + 1;
+                Encipher((unsigned char*)theData, theCount - 1, theKey);
+                if (theCount == sizeof(GameQuery) && *theData == 0x15) {
+                    *outReceived = 0;
+                    theResult = kNPIMWouldBlock;
+                    if (strcmp(((GameQuery*)outBuffer)->mName, theServer->mName) == 0 &&
+                        theServer->mAllowNewConnections == true && theServer->mFlag55 == false &&
+                        theServer->mAnnounce == true) {
+                        PlatSocket theSocket = PlatSocketOpen(PLAT_SOCKET_DGRAM);
+                        if (theSocket != PLAT_SOCKET_INVALID) {
+                            thePacket.mType = 0x16;
+                            strcpy(thePacket.mName, theServer->mName);
+                            strcpy(thePacket.mAddress, theServer->mAddress);
+                            theKey = (unsigned char)(gRandom->Generate() * 254.0f + 1.0f);
+                            memcpy(&thePacket, &theKey, 1);
+                            Encipher(&thePacket.mType, sizeof(thePacket) - 1, theKey);
+                            theFrom.mPort = PlatHostToNet16(33334);
+                            if (PlatSocketSendTo(theSocket, &thePacket, sizeof(thePacket), &theFrom) == -1) {
+                                ESRecordNativeError(PlatSocketLastError());
+                                ESGetNativeError();
+                            }
+                            PlatSocketClose(theSocket);
+                        } else {
                             ESRecordNativeError(PlatSocketLastError());
                             ESGetNativeError();
                         }
-                        PlatSocketClose(theSocket);
-                    } else {
-                        ESRecordNativeError(PlatSocketLastError());
-                        ESGetNativeError();
-                    }
-                }
-            } else {
-                unsigned long i;
-                for (i = 0; i < theServer->mClients.size(); i++) {
-                    theClient = theServer->mClients[i];
-                    if (theFrom.mFamily == theClient->mFamily &&
-                        theFrom.mAddress == theClient->mAddress &&
-                        theFrom.mPort == theClient->mPort)
-                        break;
-                }
-                if (i == theServer->mClients.size()) {
-                    if (theCount >= 4 && (*theData == 0x22 || *theData == 0x37)) {
-                        if (theServer->mAllowNewConnections && theFrom.mPort != 0) {
-                            theClient = new PlatSockAddrIn;
-                            memcpy(theClient, &theFrom, sizeof(PlatSockAddrIn));
-                            theServer->mClients.push_back(theClient);
-                            *outIndex = theServer->mClients.size() - 1;
-                            *outReceived = theCount;
-                            theServer->mConnections.push_back(NULL);
-                            theResult = kNPIMOK;
-                        } else {
-                            // Fix: a join from an unknown sender that is not accepted used to leave the received
-                            // size and the client index unset (the caller read whatever its locals held); they are
-                            // now zero.
-                            *outIndex = 0;
-                            *outReceived = 0;
-                        }
-                    } else {
-                        *outReceived = 0;
-                        theResult = kNPIMWouldBlock;
                     }
                 } else {
-                    *outIndex = i;
-                    *outReceived = theCount;
-                    theResult = kNPIMOK;
+                    unsigned long i;
+                    for (i = 0; i < theServer->mClients.size(); i++) {
+                        theClient = theServer->mClients[i];
+                        if (theFrom.mFamily == theClient->mFamily &&
+                            theFrom.mAddress == theClient->mAddress &&
+                            theFrom.mPort == theClient->mPort)
+                            break;
+                    }
+                    if (i == theServer->mClients.size()) {
+                        if (theCount >= 4 && (*theData == 0x22 || *theData == 0x37)) {
+                            if (theServer->mAllowNewConnections && theFrom.mPort != 0) {
+                                gXferLock->Enter();
+                                theClient = new PlatSockAddrIn;
+                                memcpy(theClient, &theFrom, sizeof(PlatSockAddrIn));
+                                theServer->mClients.push_back(theClient);
+                                *outIndex = theServer->mClients.size() - 1;
+                                *outReceived = theCount;
+                                theServer->mConnections.push_back(NULL);
+                                gXferLock->Leave();
+                                theResult = kNPIMOK;
+                            } else {
+                                // Fix: a join from an unknown sender that is not accepted used to leave the received
+                                // size and the client index unset (the caller read whatever its locals held); they are
+                                // now zero.
+                                *outIndex = 0;
+                                *outReceived = 0;
+                            }
+                        } else {
+                            *outReceived = 0;
+                            theResult = kNPIMWouldBlock;
+                        }
+                    } else {
+                        *outIndex = i;
+                        *outReceived = theCount;
+                        theResult = kNPIMOK;
+                    }
                 }
             }
         } else if (theCount == 0) {
@@ -1148,13 +1288,23 @@ extern "C" void NPIMResetClientConnection(TCPServer** inHandle, unsigned long in
 }
 
 // FUNCTION: TCP 0x10002841
-// Frees every file-transfer connection of the server and empties the list
+// Closes and frees every file-transfer connection of the server while preserving slot vector alignment
 extern "C" void NPIMResetXfer(TCPServer** inHandle)
 {
+    gXferResetting.store(true);
+    gXferLock->Enter();
     TCPServer* theServer = *inHandle;
-    for (unsigned long i = 0; i < theServer->mConnections.size(); i++)
-        delete theServer->mConnections[i];
-    theServer->mConnections.clear();
+    for (unsigned long i = 0; i < theServer->mConnections.size(); i++) {
+        if (theServer->mConnections[i] != NULL) {
+            if (theServer->mConnections[i]->mSocket != PLAT_SOCKET_INVALID)
+                PlatSocketClose(theServer->mConnections[i]->mSocket);
+            gLiveXferConns.erase(theServer->mConnections[i]);
+            delete theServer->mConnections[i];
+            theServer->mConnections[i] = NULL;
+        }
+    }
+    gXferResetting.store(false);
+    gXferLock->Leave();
 }
 
 // FUNCTION: TCP 0x1000287c
@@ -1329,6 +1479,9 @@ extern "C" long NPIMSetConfiguration(const NEProtocolConfiguration* inConfigurat
 // Receives from the file-transfer socket; would-block when nothing is waiting
 extern "C" long NPIMXferReceive(unsigned long inSize, char* outBuffer, unsigned long* outReceived)
 {
+    *outReceived = 0;
+    if (gXferSocket == PLAT_SOCKET_INVALID)
+        return kNPIMUnavailable;
     int theResult = PlatSocketRecv(gXferSocket, outBuffer, inSize);
     if (theResult != 0 && theResult != -1) {
         *outReceived = theResult;
@@ -1338,7 +1491,6 @@ extern "C" long NPIMXferReceive(unsigned long inSize, char* outBuffer, unsigned 
         return kNPIMUnavailable;
     int theError = PlatSocketLastError();
     if (theError == PLAT_SOCK_EWOULDBLOCK) {
-        *outReceived = 0;
         return kNPIMWouldBlock;
     }
     ESRecordNativeError(theError);
@@ -1354,19 +1506,39 @@ extern "C" long NPIMXferSendTo(TCPServer** inHandle, unsigned long inIndex, char
     TCPServer* theServer = *inHandle;
     if (inIndex < theServer->mConnections.size() && theServer->mConnections[inIndex] != NULL) {
         unsigned long theSent = 0;
+        unsigned long theWouldBlockTries = 0;
         theResult = kNPIMOK;
         while (0 < inLength) {
+            if (gXferResetting.load()) {
+                theResult = kNPIMUnavailable;
+                break;
+            }
+            if (theServer->mConnections[inIndex]->mSocket == PLAT_SOCKET_INVALID) {
+                theResult = kNPIMUnavailable;
+                break;
+            }
             int theCount = PlatSocketSend(theServer->mConnections[inIndex]->mSocket,
                                           inData + theSent, inLength);
             if (theCount != -1) {
                 inLength -= theCount;
                 theSent += theCount;
+                theWouldBlockTries = 0;
             } else if (PlatSocketLastError() == PLAT_SOCK_EWOULDBLOCK) {
+                if (++theWouldBlockTries >= 2000) {
+                    theResult = kNPIMNativeError;
+                    break;
+                }
                 PlatSleep(1);
             } else {
                 theResult = kNPIMNativeError;
                 break;
             }
+        }
+        // On timeout or partial-send failure, close and invalidate the stream so a subsequent completion
+        // frame cannot be written over a broken/truncated transfer.
+        if (theResult != kNPIMOK && theServer->mConnections[inIndex]->mSocket != PLAT_SOCKET_INVALID) {
+            PlatSocketClose(theServer->mConnections[inIndex]->mSocket);
+            theServer->mConnections[inIndex]->mSocket = PLAT_SOCKET_INVALID;
         }
     } else {
         theResult = 10;

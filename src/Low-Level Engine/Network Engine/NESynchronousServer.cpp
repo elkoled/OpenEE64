@@ -176,13 +176,16 @@ NESynchronousServer::~NESynchronousServer()
         TSScheduler::DestroyCriticalSection(this->mPauseUnpauseLock);
         TSScheduler::DestroyCriticalSection(this->mSendCommunicationsTickLock);
     }
+    // Close server sockets before destroying events watched by the POSIX poll thread.
+    if (this->mGameWasPublished == true) {
+        this->mServer->Close();
+        this->mGameWasPublished = false;
+    }
     TSScheduler::DestroyEvent(this->mInputAvailableEvent);
     TSScheduler::DestroyEvent(this->mXferInputAvailableEvent);
     TSScheduler::DestroyEvent(this->mXferAcceptEvent);
     TSScheduler::DestroyEvent(this->mXferStuffWaitingToGoEvent);
     delete this->mMessageManager;
-    if (this->mGameWasPublished == true)
-        this->mServer->Close();
 }
 
 // FUNCTION: LLE 0x10047e73
@@ -196,25 +199,20 @@ void NESynchronousServer::AbortXfer(unsigned long inXferID)
 // Boots every client that has not answered a message, pausing the game around the removal when running
 void NESynchronousServer::BootAllLaggers(unsigned long inMessageNumber)
 {
-    unsigned char theCount = 0;
     unsigned char theSlot;
     if (this->mGameState == kServerStateRunning) {
         this->mPauseGameEvent->Set();
         this->BeforeRemovingPlayers();
         this->mUnpauseGameEvent->Set();
     }
-    unsigned char* theLaggers = new unsigned char[this->mMessageManager->mNumClients];
+    std::vector<unsigned char> theLaggers;
     theSlot = this->mMessageManager->WhoHasNotResponded(inMessageNumber);
-    if (theSlot != kSlotNone) {
-        theLaggers[0] = theSlot;
-        theCount = 1;
+    while (theSlot != kSlotNone) {
+        theLaggers.push_back(theSlot);
+        theSlot = this->mMessageManager->WhoHasNotRespondedNext(theSlot, inMessageNumber);
     }
-    while ((theSlot = this->mMessageManager->WhoHasNotRespondedNext(theSlot, inMessageNumber)) != 0xff)
-        theLaggers[theCount++] = theSlot;
-    for (unsigned char i = 0; i < theCount; i++)
+    for (size_t i = 0; i < theLaggers.size(); i++)
         this->BootPlayer(theLaggers[i], true, false);
-    if (theLaggers != NULL)
-        delete theLaggers;
 }
 
 // FUNCTION: LLE 0x10047f45
@@ -226,10 +224,8 @@ void NESynchronousServer::BootTheSlowestClientCPU()
     unsigned char theSlot = this->GetSlowestClientCPU();
     if (theSlot == kSlotNone || theSlot == kSlotServer)
         return;
-    this->UnregisterSlot(theSlot);
-    NEMessage* theMessage = new NEMRemovePlayer(theSlot, true, false, false);
-    if (theMessage != NULL)
-        this->ProcessLocalUserInput(theMessage, kSlotNone);
+    // Translate network slot to world player index via RemovePlayerFromGameInProgress instead of passing raw slot.
+    this->RemovePlayerFromGameInProgress(theSlot, true, false, false);
 }
 
 // FUNCTION: LLE 0x10047fc1
@@ -395,6 +391,31 @@ void NESynchronousServer::PauseGame()
 // Handles a client's tick response: replays its inputs and logs its response time and answer
 void NESynchronousServer::ProcessCommunicationsTickResponse(NEMCommunicationsTickResponse* inMessage)
 {
+    // Ignore duplicate or expired tick responses before replaying embedded player inputs.
+    // Scan all 50 ring entries because Resend() stores an unguaranteed (already-answered) copy that may
+    // precede the original unanswered guaranteed entry after the ring wraps.
+    if (this->mRecordPlayback == NULL || this->mRecordPlayback->GetMode() != kRecordModePlaying) {
+        bool theFoundPending = false;
+        unsigned char theSlot = inMessage->GetOriginatingSlot();
+        this->mMessageManager->mSentMessagesLock->Enter();
+        for (unsigned long i = 0; i < 50; i++) {
+            NEMessage* theSent = this->mMessageManager->mSentMessages[i].mMessage;
+            if (theSent == NULL || !theSent->IsResponse(inMessage))
+                continue;
+            std::map<unsigned char, bool>::iterator theResponded =
+                this->mMessageManager->mSentMessages[i].mResponded.find(theSlot);
+            if (theResponded != this->mMessageManager->mSentMessages[i].mResponded.end() &&
+                theResponded->second == false) {
+                theFoundPending = true;
+                break;
+            }
+        }
+        this->mMessageManager->mSentMessagesLock->Leave();
+        if (!theFoundPending) {
+            inMessage->Dereference();
+            return;
+        }
+    }
     NEMessage* theInput;
     for (unsigned long i = 0; i < inMessage->GetNumberOfPlayerInputs(); i++)
         if (inMessage->GetPlayerInput(i, theInput) == kErrorOK) {
@@ -463,6 +484,8 @@ void NESynchronousServer::ProcessPendingPlayerInputs()
         return;
     // DEVIATION (mods' synced files): a join package's datagram is the mod layer's
     if (gNEServerDatagramHook != NULL && gNEServerDatagramHook(this->mServer, theIndex, theBuffer, theSize))
+        return;
+    if (theSize < 2)
         return;
     NEMessage* theMessage = NEMessage::ConvertMemoryToMessage(theBuffer);
     if (theMessage != NULL) {
@@ -1104,8 +1127,7 @@ unsigned long NESynchronousServer::Main(void* inServerObject)
             break;
         case 3:
             theServer->mMainThreadExitEvent->Clear();
-            if (theWaitState != 2)
-                theExit = true;
+            theExit = true;
             break;
         case 4:
             theServer->mInputAvailableEvent->Clear();
@@ -1182,9 +1204,23 @@ unsigned long NESynchronousServer::Main(void* inServerObject)
                 } else if (TMGetTime() > theDeadline) {
                     if (++theRetries >= theServer->mSendToAllAndWaitRetries) {
                         theServer->BootAllLaggers(theServer->mSendToAllAndWaitMessageNumber);
+                        theServer->mSendToAllLock->Enter();
+                        switch (theServer->mSendToAllAndWaitType) {
+                        case kNetMessagePauseGame:
+                            if (theServer->mGameState != kServerStatePaused)
+                                theServer->mPauseGameEvent->Set();
+                            break;
+                        case kNetMessageUnPauseGame:
+                            if (theServer->mGameState == kServerStatePaused)
+                                theServer->mUnpauseGameEvent->Set();
+                            break;
+                        }
+                        theServer->mProcessingSendToAllAndWait = false;
                         theServer->mSendInterval = theServer->mDefaultSendInterval;
                         theServer->mChangeSendIntervalEvent->Set();
+                        theServer->mSendToAllLock->Leave();
                         theTimeout = kTSWaitInfinite;
+                        theWaitState = 0;
                     } else {
                         theServer->mMessageManager->Resend(theServer->mSendToAllAndWaitMessageNumber);
                         theDeadline = TMGetTime() + theServer->mSendToAllAndWaitTimeout;

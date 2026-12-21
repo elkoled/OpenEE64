@@ -332,15 +332,25 @@ void EELobbyFillGameOptions(EEGameOptionsPlayer& outMyPlayer)
 void EELobbySyncNetworkAdapter()
 {
     unsigned long theIndex = 0;
-    long theHandle = WONAPI::IPAddr::GetLocalHost();
+    uint32_t theHandle = static_cast<uint32_t>(WONAPI::IPAddr::GetLocalHost());
     if (theHandle != 0) {
-        unsigned long i = 1;
         std::list<LobbyNetAddress> theAddresses;
-        LobbyGetNetAddresses(theAddresses, false);
+        LobbyGetNetAddresses(theAddresses, true);
+        unsigned long i = 1;
         for (std::list<LobbyNetAddress>::iterator it = theAddresses.begin(); it != theAddresses.end(); ++it, i++) {
-            if ((*it).mHandle == theHandle) {
+            if (static_cast<uint32_t>((*it).mHandle) == theHandle) {
                 theIndex = i;
                 break;
+            }
+        }
+        if (theIndex == 0) {
+            LobbyGetNetAddresses(theAddresses, false);
+            i = 1;
+            for (std::list<LobbyNetAddress>::iterator it = theAddresses.begin(); it != theAddresses.end(); ++it, i++) {
+                if (static_cast<uint32_t>((*it).mHandle) == theHandle) {
+                    theIndex = i;
+                    break;
+                }
             }
         }
     }

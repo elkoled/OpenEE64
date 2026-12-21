@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include <atomic>
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -495,12 +497,49 @@ static bool NEHolePunchOpenTowards(const NEHolePunchHost& inHost, const NEHolePu
     for (int i = 0; i < inHost.mSettings.mPortRange && !theIsGone; i++) {
         const unsigned char theOne = 0x01;
         PlatSockAddrIn theTo = NEHolePunchAddress(inJoiner.mAddress, (unsigned short)(inJoiner.mPort + i));
-        if (PlatSocketSendTo(inHost.mGameSocket, &theOne, 1, &theTo) < 0)
-            theIsGone = PlatSocketLastError() == PLAT_SOCK_ENOTSOCK;   // (the game closed its server)
+        if (PlatSocketSendTo(inHost.mGameSocket, &theOne, 1, &theTo) < 0) {
+            uint32_t theErr = PlatSocketLastError();
+            theIsGone = (theErr == PLAT_SOCK_ENOTSOCK || theErr == PLAT_SOCK_EBADF);   // (the game closed its server)
+        }
     }
     if (theHasTTL && !theIsGone)
         PlatSocketSetTTL(inHost.mGameSocket, theOldTTL);
     return !theIsGone;
+}
+
+static PlatThread* sActiveHostThread = NULL;
+static PlatSocket sActiveHostSocket = PLAT_SOCKET_INVALID;
+static std::mutex sActiveHostControlLock;
+static PlatSocket sActiveHostControl = PLAT_SOCKET_INVALID;
+static std::atomic<bool> sActiveHostCancel(false);
+
+static void NEHolePunchCloseActiveControl(PlatSocket inControl)
+{
+    std::lock_guard<std::mutex> theGuard(sActiveHostControlLock);
+    if (sActiveHostControl == inControl)
+        sActiveHostControl = PLAT_SOCKET_INVALID;
+    PlatSocketClose(inControl);
+}
+
+void NEHolePunch::HostClose(PlatSocket inSocket)
+{
+    if (sActiveHostThread == NULL)
+        return;
+    if (inSocket != PLAT_SOCKET_INVALID && sActiveHostSocket != inSocket)
+        return;
+    sActiveHostCancel.store(true);
+    {
+        std::lock_guard<std::mutex> theGuard(sActiveHostControlLock);
+        if (sActiveHostControl != PLAT_SOCKET_INVALID)
+            PlatSocketShutdown(sActiveHostControl, PLAT_SOCKET_SHUT_BOTH);
+    }
+    if (sArrival != NULL)
+        PlatEventSet(sArrival);
+    PlatThreadWait(sActiveHostThread, 0xFFFFFFFFu);
+    PlatThreadClose(sActiveHostThread);
+    sActiveHostThread = NULL;
+    sActiveHostSocket = PLAT_SOCKET_INVALID;
+    sActiveHostCancel.store(false);
 }
 
 // The host's thread. While the exchange with the server is open, it takes each joiner the server announces (its
@@ -517,7 +556,7 @@ static uint32_t NEHolePunchHostThread(void* inParameter)
     bool theIsGone = false;
     uint64_t theExchangeEnds = PlatTimeMilliseconds64() + theWait;
     char theText[32];
-    while (!theIsGone && (theExchangeIsOpen || !theJoiners.empty())) {
+    while (!theIsGone && !sActiveHostCancel.load() && (theExchangeIsOpen || !theJoiners.empty())) {
         const uint64_t theNow = PlatTimeMilliseconds64();
         if (theExchangeIsOpen) {
             std::vector<unsigned char> theMessage;
@@ -545,7 +584,7 @@ static uint32_t NEHolePunchHostThread(void* inParameter)
             }
             if (theExchangeEnded) {
                 NEHolePunchSendAll(theHost->mControl, NEHolePunchKeyMessage(kHostDone, theHost->mKey));
-                PlatSocketClose(theHost->mControl);
+                NEHolePunchCloseActiveControl(theHost->mControl);
                 theExchangeIsOpen = false;
                 NEHolePunchLog("the host's exchange with the server is over");
             }
@@ -568,16 +607,16 @@ static uint32_t NEHolePunchHostThread(void* inParameter)
                 i++;
             }
         }
-        if (!theIsGone)
+        if (!theIsGone && !sActiveHostCancel.load())
             PlatEventWait(sArrival, kHostTick);   // (an arrival ends the wait at once)
     }
     for (size_t i = 0; i < theJoiners.size(); i++)
         NEHolePunchStopAwaiting(theJoiners[i].mAddress);
-    if (theIsGone) {
+    if (theIsGone || sActiveHostCancel.load()) {
         NEHolePunchLog("the game closed its server: the host stops opening the way");
         if (theExchangeIsOpen) {
             NEHolePunchSendAll(theHost->mControl, NEHolePunchKeyMessage(kHostDone, theHost->mKey));
-            PlatSocketClose(theHost->mControl);
+            NEHolePunchCloseActiveControl(theHost->mControl);
         }
     }
     delete theHost;
@@ -662,13 +701,22 @@ bool NEHolePunch::HostBind(PlatSocket inSocket)
     memcpy(theHost->mKey, theKey, 4);
     theHost->mMembers = theMembers;
     theHost->mSettings = theSettings;
+    // Stop any previous host worker before launching a new one.
+    NEHolePunch::HostClose(PLAT_SOCKET_INVALID);
+    sActiveHostCancel.store(false);
+    sActiveHostSocket = inSocket;
+    {
+        std::lock_guard<std::mutex> theGuard(sActiveHostControlLock);
+        sActiveHostControl = theControl;
+    }
     PlatThread* theThread = PlatThreadCreate(NEHolePunchHostThread, theHost, 0, 0, NULL);
     if (theThread == NULL) {
-        PlatSocketClose(theControl);
+        sActiveHostSocket = PLAT_SOCKET_INVALID;
+        NEHolePunchCloseActiveControl(theControl);
         delete theHost;
         return true;
     }
-    PlatThreadClose(theThread);
+    sActiveHostThread = theThread;
     NEHolePunchLog("the host is registered: %d joiner(s) will be let through", theMembers);
     return true;
 }

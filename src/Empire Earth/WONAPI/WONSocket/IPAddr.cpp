@@ -128,16 +128,24 @@ IPAddr IPAddr::GetLocalAddr()
 // Chooses the local interface IP; with validation, refuses an IP this machine does not have
 bool IPAddr::SetLocalHost(long inHost,bool inValidate)
 {
-    if (inValidate && inHost!=0) {
+    uint32_t aHost32 = static_cast<uint32_t>(inHost);
+    if (inValidate && aHost32!=0) {
         std::list<LobbyNetAddress> aAddresses;
-        LobbyGetNetAddresses(aAddresses,false);
+        LobbyGetNetAddresses(aAddresses,true);
         std::list<LobbyNetAddress>::iterator aEnd=aAddresses.end();
         std::list<LobbyNetAddress>::iterator it=aAddresses.begin();
         for (;it!=aEnd;++it)
-            if (it->mHandle==inHost) break;
-        if (it==aEnd) return false;
+            if (static_cast<uint32_t>(it->mHandle)==aHost32) break;
+        if (it==aEnd) {
+            LobbyGetNetAddresses(aAddresses,false);
+            aEnd=aAddresses.end();
+            it=aAddresses.begin();
+            for (;it!=aEnd;++it)
+                if (static_cast<uint32_t>(it->mHandle)==aHost32) break;
+            if (it==aEnd) return false;
+        }
     }
-    IPAddr::mLocalHost=inHost;
+    IPAddr::mLocalHost=static_cast<long>(aHost32);
     return true;
 }
 

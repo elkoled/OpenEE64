@@ -64,6 +64,9 @@ public:
     // now knows, with a thread left that opens the router towards each joiner. false: bind as the original does.
     static bool HostBind(PlatSocket inSocket);
 
+    // Stops and joins any hole-punch host worker attached to inSocket before the socket is closed.
+    static void HostClose(PlatSocket inSocket);
+
     // The hosted game received a datagram from inAddress (network order): a joiner the host's thread opens the way
     // to is heard from, so the way is open and the thread stops. Cheap while no joiner is awaited; any thread.
     static void Arrived(uint32_t inAddress);

@@ -463,6 +463,8 @@ void InitLogic::FirewallCompletion(AsyncOp* inOp)
             this->RunOp(this->mAcceptOp.get(),new LogicCompletion<InitLogic>(&InitLogic::AcceptCompletion,this),
                   gLobbyAcceptTimeout);
             this->mFirewallSocket = NULL;
+        } else {
+            LobbySetBehindFirewall(true);
         }
     } else {
         LobbySetBehindFirewall(true);
@@ -557,20 +559,19 @@ void InitLogic::StartFirewallTest()
         return;
     this->KillFirewallTest();
     LobbyResetFirewallTest();
+    // Establish the callback listener before issuing DetectFirewallOp so connect-backs never race bind/listen.
+    this->mFirewallSocket = new AsyncSocket(0);
+    WONStatus aStatus = this->mFirewallSocket->Fn2B0D90(LobbyGetLobbyPort(),0);
+    if (aStatus == 0)
+        aStatus = this->mFirewallSocket->Listen(1000);
+    if (aStatus != 0)
+        this->mFirewallSocket = NULL;
     SmartPtr<DetectFirewallOp> op = new DetectFirewallOp(firewall);
     op->SetListenPort(LobbyGetLobbyPort());
     op->SetDoListen(false);
     op->SetWaitForConnect(false);
     this->RunTrackedOp(op.get(),new LogicCompletion<InitLogic>(&InitLogic::FirewallCompletion,this),0);
     LobbyBroadcastLobbyEvent(100055,true);
-    this->mFirewallSocket = new AsyncSocket(0);
-    WONStatus aStatus = this->mFirewallSocket->Fn2B0D90(LobbyGetLobbyPort(),0);
-    if (aStatus == 0) {
-        aStatus = this->mFirewallSocket->Listen(1000);
-        if (aStatus == 0)
-            return;
-    }
-    this->mFirewallSocket = NULL;
 }
 }
 

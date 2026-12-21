@@ -449,10 +449,12 @@ bool NEMessageManager::ProcessXfers()
 long NEMessageManager::RegisterSlot(unsigned char inSlot)
 {
     long theResult = 1;
+    this->mSentMessagesLock->Enter();
     std::map<unsigned char, bool>::iterator theResponded = this->mSentMessages[0].mResponded.find(inSlot);
     if (theResponded == this->mSentMessages[0].mResponded.end()) {
         unsigned long i; for (i = 0; i < 50; i++)
             this->mSentMessages[i].mResponded.insert(std::map<unsigned char, bool>::value_type(inSlot, false));
+        this->mSentMessagesLock->Leave();
         NEMMClient* theClient = new NEMMClient;
         for (i = 0; i < 10; i++)
             theClient->mResponseTimes[i] = 0;
@@ -470,6 +472,8 @@ long NEMessageManager::RegisterSlot(unsigned char inSlot)
         this->mXfersLock->Leave();
         this->mNumClients++;
         theResult = kErrorOK;
+    } else {
+        this->mSentMessagesLock->Leave();
     }
     return theResult;
 }
@@ -603,9 +607,12 @@ unsigned long NEMessageManager::StoreSentMessage(NEMessage* inMessage, unsigned 
 // Removes a client slot from the sent messages and the client list (its transfer queue stays) and resets it
 void NEMessageManager::UnregisterSlot(unsigned char inSlot)
 {
+    this->mSentMessagesLock->Enter();
     std::map<unsigned char, bool>::iterator theResponded = this->mSentMessages[0].mResponded.find(inSlot);
-    if (theResponded == this->mSentMessages[0].mResponded.end())
+    if (theResponded == this->mSentMessages[0].mResponded.end()) {
+        this->mSentMessagesLock->Leave();
         return;
+    }
     for (unsigned long i = 0; i < 50; i++) {
         theResponded = this->mSentMessages[i].mResponded.find(inSlot);
         if (theResponded == this->mSentMessages[i].mResponded.end())
@@ -614,6 +621,7 @@ void NEMessageManager::UnregisterSlot(unsigned char inSlot)
             this->mSentMessages[i].mOutstanding--;
         this->mSentMessages[i].mResponded.erase(theResponded);
     }
+    this->mSentMessagesLock->Leave();
     std::map<unsigned char, NEMMClient*>::iterator theClients = this->mClients.find(inSlot);
     if (theClients != this->mClients.end()) {
         delete theClients->second;
@@ -632,7 +640,7 @@ unsigned char NEMessageManager::WhoHasNotResponded(unsigned long inMessageNumber
     NEMMSentMessage* theSentMessage = this->GetSentMessage(inMessageNumber);
     if (theSentMessage != NULL) {
         theResponded = theSentMessage->mResponded.begin();
-        while (theResponded->second == true && theResponded != theSentMessage->mResponded.end())
+        while (theResponded != theSentMessage->mResponded.end() && theResponded->second == true)
             ++theResponded;
         if (theResponded != theSentMessage->mResponded.end())
             theResult = theResponded->first;
@@ -649,11 +657,13 @@ unsigned char NEMessageManager::WhoHasNotRespondedNext(unsigned char inPrevious,
     NEMMSentMessage* theSentMessage = this->GetSentMessage(inMessageNumber);
     if (theSentMessage != NULL) {
         theResponded = theSentMessage->mResponded.find(inPrevious);
-        do
+        if (theResponded != theSentMessage->mResponded.end()) {
             ++theResponded;
-        while (theResponded->second == true && theResponded != theSentMessage->mResponded.end());
-        if (theResponded != theSentMessage->mResponded.end())
-            theResult = theResponded->first;
+            while (theResponded != theSentMessage->mResponded.end() && theResponded->second == true)
+                ++theResponded;
+            if (theResponded != theSentMessage->mResponded.end())
+                theResult = theResponded->first;
+        }
     }
     return theResult;
 }

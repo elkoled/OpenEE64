@@ -149,11 +149,13 @@ struct Registration {
     PlatEvent* mEvent;
     uint32_t mMask;
     bool mArmed;
+    uint64_t mGeneration;
 };
 
 struct PollState {
     std::mutex mLock;
     std::map<int, Registration> mRegistrations;
+    uint64_t mNextGeneration = 1;
     int mWakePipe[2] = {-1, -1};
     bool mStarted = false;
 };
@@ -180,16 +182,20 @@ void* PollThread(void*)
 {
     PollState& theState = Poll();
     std::vector<pollfd> theFds;
+    std::vector<uint64_t> theGens;
     for (;;) {
         theFds.clear();
+        theGens.clear();
         pollfd theWake = {theState.mWakePipe[0], POLLIN, 0};
         theFds.push_back(theWake);
+        theGens.push_back(0);
         {
             std::lock_guard<std::mutex> theLock(theState.mLock);
             for (const auto& theEntry : theState.mRegistrations)
                 if (theEntry.second.mArmed) {
                     pollfd theFd = {theEntry.first, POLLIN, 0};
                     theFds.push_back(theFd);
+                    theGens.push_back(theEntry.second.mGeneration);
                 }
         }
         if (poll(theFds.data(), static_cast<nfds_t>(theFds.size()), -1) < 0)
@@ -204,7 +210,7 @@ void* PollThread(void*)
             if (!(theFds[i].revents & (POLLIN | POLLHUP | POLLERR)))
                 continue;
             std::map<int, Registration>::iterator it = theState.mRegistrations.find(theFds[i].fd);
-            if (it == theState.mRegistrations.end() || !it->second.mArmed)
+            if (it == theState.mRegistrations.end() || !it->second.mArmed || it->second.mGeneration != theGens[i])
                 continue;   // closed or re-registered meanwhile
             it->second.mArmed = false;
             PlatEventSet(it->second.mEvent);
@@ -497,7 +503,10 @@ extern "C" int32_t PlatSocketRecv(PlatSocket inSocket, void* outData, uint32_t i
         theRead = recv(Fd(inSocket), outData, inLength, 0);
     while (theRead < 0 && errno == EINTR);
     int theError = errno;
-    Rearm(inSocket);
+    // Do not rearm on TCP EOF (theRead == 0) or fatal socket errors: on POSIX poll(),
+    // a peer-closed socket continuously reports POLLIN|POLLHUP and would spin the receive thread.
+    if (theRead > 0 || (theRead < 0 && (theError == EWOULDBLOCK || theError == EAGAIN)))
+        Rearm(inSocket);
     if (theRead < 0) {
         errno = theError;
         FailErrno();
@@ -577,16 +586,29 @@ extern "C" int32_t PlatSocketSendTo(PlatSocket inSocket, const void* inData, uin
 extern "C" int32_t PlatSocketRecvFrom(PlatSocket inSocket, void* outData, uint32_t inLength, PlatSockAddrIn* outFrom)
 {
     sockaddr_in theAddress;
-    socklen_t theLength = sizeof(theAddress);
+    memset(&theAddress, 0, sizeof(theAddress));
+    iovec theIov;
+    theIov.iov_base = outData;
+    theIov.iov_len = inLength;
+    msghdr theMsg;
+    memset(&theMsg, 0, sizeof(theMsg));
+    theMsg.msg_name = &theAddress;
+    theMsg.msg_namelen = sizeof(theAddress);
+    theMsg.msg_iov = &theIov;
+    theMsg.msg_iovlen = 1;
     ssize_t theRead;
     do
-        theRead = recvfrom(Fd(inSocket), outData, inLength, 0, reinterpret_cast<sockaddr*>(&theAddress), &theLength);
+        theRead = recvmsg(Fd(inSocket), &theMsg, 0);
     while (theRead < 0 && errno == EINTR);
     int theError = errno;
     Rearm(inSocket);
     if (theRead < 0) {
         errno = theError;
         FailErrno();
+        return -1;
+    }
+    if (theMsg.msg_flags & MSG_TRUNC) {
+        tSocketError = PLAT_SOCK_EMSGSIZE;
         return -1;
     }
     FromNative(theAddress, outFrom);
@@ -610,7 +632,7 @@ extern "C" int PlatSocketSelectEvent(PlatSocket inSocket, PlatEvent* inEvent, ui
     int theFlags = fcntl(Fd(inSocket), F_GETFL);
     if (theFlags < 0 || fcntl(Fd(inSocket), F_SETFL, theFlags | O_NONBLOCK) != 0)
         return FailErrno();
-    Registration theRegistration = {inEvent, inMask, true};
+    Registration theRegistration = {inEvent, inMask, true, theState.mNextGeneration++};
     theState.mRegistrations[Fd(inSocket)] = theRegistration;
     Wake();
     return 1;

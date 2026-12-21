@@ -85,6 +85,9 @@ bool NEHolePunch::HostBind(PlatSocket)
 {
     return false;
 }
+void NEHolePunch::HostClose(PlatSocket)
+{
+}
 bool NEHolePunch::JoinPort(PlatSocket, unsigned short&, bool&)
 {
     return false;
