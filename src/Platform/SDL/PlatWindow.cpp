@@ -838,6 +838,13 @@ extern "C" int PlatWindowIsFullscreen(PlatWindow* inWindow)
     return (SDL_GetWindowFlags(inWindow->mWindow) & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
 }
 
+extern "C" int PlatWindowHasPointerFocus(PlatWindow* inWindow)
+{
+    if (!inWindow || !inWindow->mWindow)
+        return 0;
+    return SDL_GetKeyboardFocus() == inWindow->mWindow && SDL_GetMouseFocus() == inWindow->mWindow ? 1 : 0;
+}
+
 extern "C" void PlatWindowSetSize(PlatWindow* inWindow, int32_t inWidth, int32_t inHeight)
 {
     // a client area that has the size already is left as it is (a size the user gave the window, or its maximized one)

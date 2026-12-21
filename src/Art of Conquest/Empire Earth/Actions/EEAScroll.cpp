@@ -11,6 +11,8 @@
 #include "lle/GEVector.h"
 #include "lle/GEColor.h"
 #include "lle/TMPoll.h"
+#include "GEWindow.h"
+#include "platform/PlatWindow.h"
 
 #include "ee/EmpireEarth.h"
 #include "ee/EEGameOptions.h"
@@ -166,34 +168,46 @@ bool EEAScroll::Update(const GE2DPoint& inPoint)
     unsigned long theElapsed = 1;
     if (this->mPoll.GetIsRunning())
         theElapsed = this->mPoll.Poll();
-    // DEVIATION: the edges scroll in full screen only. In a window the pointer leaves by them, to the window's frame
-    // and the desktop (windowed mode)
-    // DEVIATION: nor during a grab scroll that holds the ground, whose pointer is free (EEGrabScrollHoldsGround)
-    if (!gMouse->mIsFrozen && !EEGrabScrollHoldsGround() && gGamePreferences.mSettings.GetFullScreen()) {
-        if (inPoint.GetX() <= this->mEdges.GetLeft()) {
+    // Allow mouse edge-scrolling in full screen and inside a focused windowed client (using a small inner margin so
+    // the pointer stops scrolling immediately once it leaves the window or focus moves to another app).
+    const bool theFullScreen = gGamePreferences.mSettings.GetFullScreen();
+    const bool theWindowedFocus = !theFullScreen && gGameWindow != NULL &&
+                                  PlatWindowHasPointerFocus(gGameWindow->GetOSRepresentation()) != 0 &&
+                                  inPoint.GetX() >= this->mEdges.GetLeft() &&
+                                  inPoint.GetX() <= this->mEdges.GetRight() &&
+                                  inPoint.GetY() >= this->mEdges.GetTop() &&
+                                  inPoint.GetY() <= this->mEdges.GetBottom();
+    if (!gMouse->mIsFrozen && !EEGrabScrollHoldsGround() && (theFullScreen || theWindowedFocus)) {
+        const float theMargin = theFullScreen ? 0.0f : 12.0f;
+        if (inPoint.GetX() <= this->mEdges.GetLeft() + theMargin) {
             theScrolling = true;
             this->mScrollLeft = true;
         } else {
             this->mScrollLeft = false;
         }
-        if (inPoint.GetY() <= this->mEdges.GetTop()) {
+        if (inPoint.GetY() <= this->mEdges.GetTop() + theMargin) {
             theScrolling = true;
             this->mScrollUp = true;
         } else {
             this->mScrollUp = false;
         }
-        if (inPoint.GetX() >= this->mEdges.GetRight()) {
+        if (inPoint.GetX() >= this->mEdges.GetRight() - theMargin) {
             theScrolling = true;
             this->mScrollRight = true;
         } else {
             this->mScrollRight = false;
         }
-        if (inPoint.GetY() >= this->mEdges.GetBottom()) {
+        if (inPoint.GetY() >= this->mEdges.GetBottom() - theMargin) {
             theScrolling = true;
             this->mScrollDown = true;
         } else {
             this->mScrollDown = false;
         }
+    } else {
+        this->mScrollLeft = false;
+        this->mScrollRight = false;
+        this->mScrollUp = false;
+        this->mScrollDown = false;
     }
     // DEVIATION: the edges scroll at each frame (EEScrollEdges): their flags go to the renderer, which also resets
     // the velocities on a stop, and the action is not posted (the original posted it once a 10 ms poll, and Virtual4

@@ -47,6 +47,8 @@ void PlatWindowShow(PlatWindow* inWindow, int inShow);
 int PlatWindowSetFullscreen(PlatWindow* inWindow, int inFullscreen);
 // nonzero while the window is the full screen (PLAT_WINDOW_FULLSCREEN, PlatWindowSetFullscreen)
 int PlatWindowIsFullscreen(PlatWindow* inWindow);
+// nonzero while the window has both keyboard focus and the pointer inside its client area
+int PlatWindowHasPointerFocus(PlatWindow* inWindow);
 void PlatWindowSetSize(PlatWindow* inWindow, int32_t inWidth, int32_t inHeight);
 // the smallest client size the user can give a resizable window
 void PlatWindowSetMinimumSize(PlatWindow* inWindow, int32_t inWidth, int32_t inHeight);
