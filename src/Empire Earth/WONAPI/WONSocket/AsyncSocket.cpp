@@ -350,7 +350,14 @@ WONStatus AsyncSocket::Bind(const IPAddr& inAddress, bool inReuse)
         WONStatus aStatus = this->Open();
         if (aStatus != 0) return aStatus;
     }
+#ifndef _WIN32
+    // POSIX TCP sockets need SO_REUSEADDR when binding a fixed port so immediate re-hosting
+    // does not fail with EADDRINUSE while prior accepted connections linger in TIME_WAIT.
+    // (Active LISTEN conflicts on the same address/port still fail as expected.)
+    if (inReuse || (this->mType == 0 && inAddress.GetPort() != 0)) {
+#else
     if (inReuse) {
+#endif
         if (!PlatSocketSetReuseAddress(this->mSocket, 1))
             return this->GetLastSocketError();
     }
