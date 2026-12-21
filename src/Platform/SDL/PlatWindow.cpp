@@ -651,6 +651,47 @@ static void GetClientPixels(SDL_Window* inWindow, int* outWidth, int* outHeight)
     *outHeight = ToPixels(inWindow, *outHeight);
 }
 
+#ifdef __APPLE__
+static id sMacNoAppNapToken = nil;
+
+// Prevent macOS App Nap from throttling game timers, UDP lockstep sockets, and audio when the game
+// window is occluded or unfocused (e.g., while switching to Discord during a multiplayer match).
+static void MacBeginNoAppNap()
+{
+    if (sMacNoAppNapToken != nil)
+        return;
+    Class theProcessInfoClass = objc_getClass("NSProcessInfo");
+    Class theStringClass = objc_getClass("NSString");
+    if (!theProcessInfoClass || !theStringClass)
+        return;
+    id theProcessInfo = ((id (*)(id, SEL))objc_msgSend)((id)theProcessInfoClass, sel_registerName("processInfo"));
+    id theReason = ((id (*)(id, SEL, const char*))objc_msgSend)((id)theStringClass, sel_registerName("stringWithUTF8String:"),
+                                                                "Empire Earth active multiplayer and simulation session");
+    if (!theProcessInfo || !theReason)
+        return;
+    // NSActivityUserInitiatedAllowingIdleSystemSleep (0x00FFFFFFULL & ~(1ULL << 20)) | NSActivityLatencyCritical (0xFF00000000ULL)
+    uint64_t theOptions = (0x00FFFFFFULL & ~(1ULL << 20)) | 0xFF00000000ULL;
+    id theToken = ((id (*)(id, SEL, uint64_t, id))objc_msgSend)(
+        theProcessInfo, sel_registerName("beginActivityWithOptions:reason:"), theOptions, theReason);
+    if (theToken != nil)
+        sMacNoAppNapToken = ((id (*)(id, SEL))objc_msgSend)(theToken, sel_registerName("retain"));
+}
+
+static void MacEndNoAppNap()
+{
+    if (sMacNoAppNapToken == nil)
+        return;
+    Class theProcessInfoClass = objc_getClass("NSProcessInfo");
+    if (theProcessInfoClass) {
+        id theProcessInfo = ((id (*)(id, SEL))objc_msgSend)((id)theProcessInfoClass, sel_registerName("processInfo"));
+        if (theProcessInfo)
+            ((void (*)(id, SEL, id))objc_msgSend)(theProcessInfo, sel_registerName("endActivity:"), sMacNoAppNapToken);
+    }
+    ((void (*)(id, SEL))objc_msgSend)(sMacNoAppNapToken, sel_registerName("release"));
+    sMacNoAppNapToken = nil;
+}
+#endif
+
 extern "C" int PlatWindowSystemStart(void)
 {
     // the game minimizes itself when it loses the focus (EEUserInterface); SDL must not do it a second time
@@ -669,6 +710,7 @@ extern "C" int PlatWindowSystemStart(void)
 #ifdef __APPLE__
     MacReadScreens();
     MacFreeFullscreenKey();
+    MacBeginNoAppNap();
 #endif
     if (!sWakeEvent.load())
         sWakeEvent.store(SDL_RegisterEvents(1));
@@ -683,6 +725,9 @@ extern "C" void PlatWindowSystemStop(void)
     PlatMessageSetHandler(NULL);
     PlatMessageSetAskHandler(NULL);
     SDL_RemoveEventWatch(WatchEvent, NULL);
+#ifdef __APPLE__
+    MacEndNoAppNap();
+#endif
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 

@@ -1663,8 +1663,10 @@ void GXSurfaceData::Present(GXSurfaceData* inSource, bool inWait)
             GXLog("GX: getting the frame's texture failed (status %d, %lu times)", (int)theTexture.status, sFailures);
         if (theTexture.status == WGPUSurfaceGetCurrentTextureStatus_Lost)
             ReleaseSwapChain(this);
-        else
+        else if (theTexture.status != WGPUSurfaceGetCurrentTextureStatus_Timeout)
             this->mSwapWidth = 0;
+        // Still drain completed GPU work on skipped frames so Metal submissions do not pile up during occlusion.
+        wgpuDevicePoll(theCore.mDevice, 0, NULL);
         return;
     }
     // the frame keeps its shape in the window, with black beside it (PlatWindowGetPictureArea)
