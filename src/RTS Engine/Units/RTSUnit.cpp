@@ -38,7 +38,11 @@ RTSUnit::RTSUnit()
 RTSUnit::~RTSUnit()
 {
     ESVERIFY_AT(this->mIsValid == false, 62);
-    delete this->mTileNode;
+    if (this->mTileNode != NULL) {
+        this->Unlink();
+        delete this->mTileNode;
+        this->mTileNode = NULL;
+    }
 }
 
 // FUNCTION: EXE 0x63d93f

@@ -720,8 +720,10 @@ bool EECPASGLand::GetUncarriableUnits(std::vector<EEComplexUnit*>& outUnits)
                     }
                 }
             }
-            theClass = dynamic_cast<EEUCTransport*>(theTransport->GetUnitClass());
-            theClass->FilterLoadable(&theCandidates, theTransport, &outUnits);
+            theClass = theTransport != NULL && theTransport->GetUnitClass() != NULL
+                ? dynamic_cast<EEUCTransport*>(theTransport->GetUnitClass()) : NULL;
+            if (theClass != NULL)
+                theClass->FilterLoadable(&theCandidates, theTransport, &outUnits);
             theResult = outUnits.size() != 0;
         }
     }
@@ -945,7 +947,12 @@ bool EECPASGLand::HasIdleUnitToLoad()
                 for (long i = 0; i < (long)theTransport->GetNumUnits(); i++)
                     theTransports.push_back(theTransport->GetUnitUnit(i));
                 EEComplexUnit* theLast = theTransports.back();
-                dynamic_cast<EEUCTransport*>(theLast->GetUnitClass())->FilterLoadable(&theAvailable, theLast, &theRejected);
+                EEUCTransport* theClass = theLast != NULL && theLast->GetUnitClass() != NULL
+                    ? dynamic_cast<EEUCTransport*>(theLast->GetUnitClass()) : NULL;
+                if (theClass != NULL)
+                    theClass->FilterLoadable(&theAvailable, theLast, &theRejected);
+                else
+                    theTransports.clear();
             }
         }
         for (long i = theTransports.size() - 1; i >= 0; i--) {
@@ -1134,7 +1141,12 @@ void EECPASGLand::GetUnitsLeftBehind(std::vector<EEComplexUnit*>& outUnits)
                 for (long i = 0; i < (long)theTransport->GetNumUnits(); i++)
                     theTransports.push_back(theTransport->GetUnitUnit(i));
                 EEComplexUnit* theLast = theTransports.back();
-                dynamic_cast<EEUCTransport*>(theLast->GetUnitClass())->FilterLoadable(&theAvailable, theLast, &outUnits);
+                EEUCTransport* theClass = theLast != NULL && theLast->GetUnitClass() != NULL
+                    ? dynamic_cast<EEUCTransport*>(theLast->GetUnitClass()) : NULL;
+                if (theClass != NULL)
+                    theClass->FilterLoadable(&theAvailable, theLast, &outUnits);
+                else
+                    theTransports.clear();
             }
         }
         for (long i = theTransports.size() - 1; i >= 0; i--) {
@@ -1922,11 +1934,19 @@ bool EECPASGLand::BoardTransports(std::vector<EEComplexUnit*>* inTransports)
                 theAvailable.push_back(theUnit);
         }
         EEComplexUnit* theTransport = inTransports->back();
-        dynamic_cast<EEUCTransport*>(theTransport->GetUnitClass())->FilterLoadable(&theAvailable, theTransport, &theRejected);
+        EEUCTransport* theTransportClass = theTransport != NULL && theTransport->GetUnitClass() != NULL
+            ? dynamic_cast<EEUCTransport*>(theTransport->GetUnitClass()) : NULL;
+        if (theTransportClass == NULL)
+            return false;
+        theTransportClass->FilterLoadable(&theAvailable, theTransport, &theRejected);
         for (i = inTransports->size() - 1; i >= 0; i--) {
+            EEComplexUnit* theCandidate = (*inTransports)[i];
+            if (theCandidate == NULL || theCandidate->GetUnitClass() == NULL ||
+                dynamic_cast<EEUCTransport*>(theCandidate->GetUnitClass()) == NULL)
+                continue;
             theGroups.push_back(EECPAILoadGroup());
             EECPAILoadGroup& theCurrent = theGroups.back();
-            theCurrent.mTransport = (*inTransports)[i];
+            theCurrent.mTransport = theCandidate;
             theCurrent.ResetLoad();
             while (!theAvailable.empty()) {
                 if (theAvailable.back()->GetContainer() == NULL) {

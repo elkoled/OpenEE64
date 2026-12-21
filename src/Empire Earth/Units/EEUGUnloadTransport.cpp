@@ -157,7 +157,10 @@ bool EEUGUnloadTransport::IsInUnloadRange()
 EE_OVERRIDABLE(simulation)
 bool EEUGUnloadTransport::CanUnloadAtDestination()
 {
-    EEUCTransport* theTransportClass = dynamic_cast<EEUCTransport*>(this->mTransport->GetUnitClass());
+    EEUCTransport* theTransportClass = this->mTransport != NULL && this->mTransport->GetUnitClass() != NULL
+        ? dynamic_cast<EEUCTransport*>(this->mTransport->GetUnitClass()) : NULL;
+    if (theTransportClass == NULL)
+        return false;
     return theTransportClass->CanUnloadAt(this->mTransport, this->mDestination.GetX(), this->mDestination.GetY());
 }
 #endif   // EE_AOC
@@ -181,7 +184,10 @@ void EEUGUnloadTransport::FindUnloadTiles()
     U2DPoint<long> theTile;
     if (!this->CanUnloadAtDestination())
         return;
-    EEUCTransport* theTransportClass = dynamic_cast<EEUCTransport*>(this->mTransport->GetUnitClass());
+    EEUCTransport* theTransportClass = this->mTransport != NULL && this->mTransport->GetUnitClass() != NULL
+        ? dynamic_cast<EEUCTransport*>(this->mTransport->GetUnitClass()) : NULL;
+    if (theTransportClass == NULL)
+        return;
     theTransportClass->FindUnloadTiles(this->mTransport, &this->mDestination, &this->mUnloadTile, &this->mFirstCargoTile, &theTile);
     this->mDestination = theTile;
 }

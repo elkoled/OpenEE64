@@ -981,6 +981,11 @@ bool EEComplexUnit::HasCalamityFlag(unsigned long inFlag)
 EEComplexUnit* EEComplexUnit::Create()
 {
     EEComplexUnit* theUnit = EEComplexUnit::sMemoryPool.New();
+    if (theUnit->mTileNode != NULL) {
+        theUnit->Unlink();
+        delete theUnit->mTileNode;
+        theUnit->mTileNode = NULL;
+    }
     theUnit->Reset();
     theUnit->ResetEEUnit();
     theUnit->ResetEEComplexUnit(true, false);
@@ -1001,6 +1006,11 @@ EEComplexUnit* EEComplexUnit::Create(EEUnitClass* inClass, const GETransformatio
                                      EEPlayer* inPlayer, unsigned long inGoalQueueCount)
 {
     EEComplexUnit* theUnit = EEComplexUnit::sMemoryPool.New();
+    if (theUnit->mTileNode != NULL) {
+        theUnit->Unlink();
+        delete theUnit->mTileNode;
+        theUnit->mTileNode = NULL;
+    }
     theUnit->Init(inClass, inTransformation, inPlayer, inGoalQueueCount);
     return theUnit;
 }
@@ -2431,6 +2441,19 @@ void EEComplexUnit::Kill(bool inKilled, bool inKeepResearch, bool inOther)
 EE_OVERRIDABLE(simulation)
 void EEComplexUnit::LastDereference()
 {
+    // Guard against over-dereferencing a still-valid unit or double-releasing an already-freed pooled unit,
+    // which otherwise corrupts sMemoryPool's free stack and hands out the same EEComplexUnit* twice (cycling gWorld.mUnits).
+    if (this->mIsValid) {
+        fprintf(stderr, "EEComplexUnit::LastDereference guard: refused pool release of still-valid unit %p (id=%lu)\n",
+                (void*)this, this->mUnitID);
+        this->mReferenceCount = 1;
+        return;
+    }
+    if (this->mIsNodeFreed) {
+        fprintf(stderr, "EEComplexUnit::LastDereference guard: refused duplicate pool release of unit %p (id=%lu)\n",
+                (void*)this, this->mUnitID);
+        return;
+    }
     this->FreeNode();
     this->mReferenceCount = 0;
     EEComplexUnit::sMemoryPool.Delete(this);

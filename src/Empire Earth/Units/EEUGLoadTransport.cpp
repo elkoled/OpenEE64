@@ -112,7 +112,10 @@ void EEUGLoadTransport::ComputeLoadDistance()
 void EEUGLoadTransport::ComputeRendezvous()
 {
     std::vector<EEComplexUnit*>& theUnits = this->mUnits.mItems;
-    EEUCTransport* theClass = dynamic_cast<EEUCTransport*>(this->mContainer->GetUnitClass());
+    EEUCTransport* theClass = this->mContainer != NULL && this->mContainer->GetUnitClass() != NULL
+        ? dynamic_cast<EEUCTransport*>(this->mContainer->GetUnitClass()) : NULL;
+    if (theClass == NULL)
+        return;
     if (this->mUnits.GetSize() > 0)
         theClass->FindRendezvousTiles(&theUnits, this->mContainer, &this->mContainerTile, &this->mUnitTile);
     else

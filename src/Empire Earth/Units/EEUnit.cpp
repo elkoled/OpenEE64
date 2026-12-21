@@ -508,6 +508,14 @@ void EEUnit::Kill(bool inKilled, bool inKeepResearch, bool inOther)
 // Frees the unit's tile node and deletes the unit once its last reference goes
 void EEUnit::LastDereference()
 {
+    if (this->mIsValid) {
+        fprintf(stderr, "EEUnit::LastDereference guard: refused delete of still-valid unit %p (id=%lu)\n",
+                (void*)this, this->mUnitID);
+        this->mReferenceCount = 1;
+        return;
+    }
+    if (this->mIsNodeFreed)
+        return;
     this->FreeNode();
     this->mReferenceCount = 0;
     delete this;

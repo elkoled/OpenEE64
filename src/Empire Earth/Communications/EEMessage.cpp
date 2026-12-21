@@ -4475,7 +4475,11 @@ void EEMLoadTransport::Execute()
         if (theUnit != NULL)
             theUnits.push_back(theUnit);
     }
-    dynamic_cast<EEUCTransport*>(theTransport->mUnitClass)->FilterLoadable(&theUnits, theTransport, &theRejected);
+    EEUCTransport* theTransportClass = theTransport->mUnitClass != NULL
+        ? dynamic_cast<EEUCTransport*>(theTransport->mUnitClass) : NULL;
+    if (theTransportClass == NULL)
+        return;
+    theTransportClass->FilterLoadable(&theUnits, theTransport, &theRejected);
     long theTileX;
     long theTileY;
     if (theUnits.size() != 0) {
