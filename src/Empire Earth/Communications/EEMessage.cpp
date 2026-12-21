@@ -1596,6 +1596,8 @@ void EEMChangeFormation::ImportMessage(unsigned char* inPayloadPointer)
     theLocation += sizeof(this->mFastSelectionID);
     memcpy(&this->mFormationType, inPayloadPointer + theLocation, sizeof(this->mFormationType));
     theLocation += sizeof(this->mFormationType);
+    memcpy(&this->mB14, inPayloadPointer + theLocation, sizeof(this->mB14));
+    theLocation += sizeof(this->mB14);
 }
 
 bool EEMChangeFormation::IsResponse(NEMessage* inMessage)
@@ -3324,6 +3326,8 @@ void EEMHealUnit::Execute()
     EEUnit* theTarget = gWorld.GetUnit(this->mTargetID);
     if (theTarget) {
         EEComplexUnit* theComplexUnit = theTarget->GetComplexUnit();
+        if (theComplexUnit == NULL)
+            return;
         for (unsigned long i = 1; i < 5; i++) {
             EEActiveGroup* theActiveGroup = new EEActiveGroup(thePlayer);
             theActiveGroup->Fill(theGroup, 1, i);
@@ -3450,10 +3454,14 @@ void EEMImmediateCargoUnload::Execute()
     EEUnit* theCargo = gWorld.GetUnit(this->mCargoID);
     long theText = 0;
     if (theTransport && theCargo && theTransport->mHitPoints > 0
+        && theTransport->mComplexUnit != NULL && theCargo->mComplexUnit != NULL
         && theTransport->mComplexUnit->GetNumCargoUnits() > 0 && theTransport->GetComplexUnit()->HasCargo(theCargo->GetComplexUnit())
         && !theTransport->GetComplexUnit()->UnloadCargoNow(theCargo->GetComplexUnit())) {
-        if (theTransport->mUnitClass->IsTransport())
-            theText = dynamic_cast<EEUCTransport*>(theTransport->GetUnitClass())->GetUnloadFailedTextID();
+        if (theTransport->mUnitClass->IsTransport()) {
+            EEUCTransport* theTransportClass = dynamic_cast<EEUCTransport*>(theTransport->GetUnitClass());
+            if (theTransportClass != NULL)
+                theText = theTransportClass->GetUnloadFailedTextID();
+        }
         U2DPoint<long> theTile(theTransport->mTileX, theTransport->mTileY);
         EEPlayer* theOwner = theTransport->mPlayer;
         theOwner->mEvents.AddEvent(theTile, 2, theOwner, theText, false);
@@ -4592,6 +4600,8 @@ void EEMLockUnlock::Execute()
         for (unsigned long i = 0; i < theNumUnits; i++) {
             EEComplexUnit* theUnit = theGroup->GetUnit(i);
             EEUCGate* theGate = dynamic_cast<EEUCGate*>(theUnit->GetUnitClass());
+            if (theGate == NULL)
+                continue;
             theUnit->SetLocked(this->mIsLocked);
             // a gate built as a single piece (scenario Create effect) has no second or fourth part
             EEComplexUnit* thePart = theGate->GetSecondPart(theUnit);
@@ -4931,9 +4941,11 @@ void EEMPatrol::Execute()
     if (theTarget && theUnit) {
         if (theUnit->mUnitClass->mUnitType == kUnitTypePathPoint) {
             EEPPatrolGroup* theUnitPatrolGroup = theUnit->mPatrolGroup;
-            thePoint.SetX((float)theTarget->mTileX);
-            thePoint.SetY((float)theTarget->mTileY);
-            theUnitPatrolGroup->AddPoint(thePoint, thePlayer->mPlayerID);
+            if (theUnitPatrolGroup != NULL) {
+                thePoint.SetX((float)theTarget->mTileX);
+                thePoint.SetY((float)theTarget->mTileY);
+                theUnitPatrolGroup->AddPoint(thePoint, thePlayer->mPlayerID);
+            }
         } else {
             EEPPatrolGroup* thePatrolGroup = theTarget->mPatrolGroup;
             for (unsigned long i = 1; i < 5; i++) {
@@ -6039,6 +6051,8 @@ void EEMResearchTechnology::Execute()
     if (theUnit && theUnit->mHitPoints > 0) {
         long theType = theUnit->mUnitClass->mUnitType;
         EETechTreeNode* theNode = thePlayer->GetTechTree()->Get(this->mTechnology);
+        if (theNode == NULL || theNode->mData == NULL)
+            return;
         bool theAll;
         if (theNode->mData->mKind == 0 || theNode->mData->mKind == 2 || theNode->mData->mKind == 7 || theNode->mData->mKind == 8)
             theAll = true;
@@ -6598,7 +6612,7 @@ void EEMSelectPatrolGroup::Execute()
     EEPlayer* thePlayer = gWorld.GetPlayerBySlot(this->GetOriginatingSlot());
     unsigned long theID = this->mUnitID;
     EEComplexUnit* theUnit = dynamic_cast<EEComplexUnit*>(gWorld.GetUnit(theID));
-    if (theUnit)
+    if (theUnit && theUnit->mPatrolGroup != NULL)
         theUnit->mPatrolGroup->Select(thePlayer, true);
 }
 
@@ -7443,7 +7457,7 @@ void EEMSetRallyGoal::Execute()
     long theCommand = 0;
     bool theClear = false;
     EEUnit* theBuildingUnit = gWorld.GetUnit(this->mBuildingID);
-    if (theBuildingUnit == NULL)
+    if (theBuildingUnit == NULL || theBuildingUnit->mComplexUnit == NULL)
         return;
     EEComplexUnit* theBuilding = theBuildingUnit->mComplexUnit;
     if (this->mTargetID != -1) {
@@ -7467,8 +7481,10 @@ void EEMSetRallyGoal::Execute()
                 bool theVisible = EEIsSeenBy(theTarget, theOwner, true);
                 if (!theVisible) {
                     EETile* theTile = static_cast<EETile*>(theTarget->mTile);
-                    for (unsigned long i = 0; i < theTile->GetNumDoppelgangers() && !theVisible; i++)
-                        theVisible = theTile->mDoppelgangers[i]->mUnit == theTarget;
+                    if (theTile != NULL) {
+                        for (unsigned long i = 0; i < theTile->GetNumDoppelgangers() && !theVisible; i++)
+                            theVisible = theTile->mDoppelgangers[i]->mUnit == theTarget;
+                    }
                 }
                 if (theVisible && EEUUGetIsUnitClassTargetable(theTarget->mUnitClass)
                     && (!theBuilding->mUnitClass->HasRole(kUnitRoleAirplane)   // DEVIATION (AoC as a mod): the role airplane (the original named the categories)
@@ -7489,9 +7505,13 @@ void EEMSetRallyGoal::Execute()
                 || (theTarget->mUnitClass->IsLandBuilding() && theTarget->mHitPoints < theTarget->mStats->mMaxHitPoints)) {
                 theGoal = new EEUGBuildRepair(theTarget->mPlayer, theTarget, true);
             } else if (theTarget->mUnitClass->mUnitType == kUnitTypePathPoint) {
+                if (theTarget->mComplexUnit == NULL || theTarget->mComplexUnit->mPatrolGroup == NULL)
+                    goto location;
                 theGoal = new EEUGPatrol(theTarget->mComplexUnit->mPatrolGroup, theTarget->mComplexUnit, true);
             } else if (theTarget->mUnitClass->mGarrisonCapacity > 0 && theTarget->mTileNode != NULL && theTarget->mHitPoints > 0) {
                 EEComplexUnit* theGarrison = theTarget->mComplexUnit;
+                if (theGarrison == NULL)
+                    goto location;
                 if (theGarrison->mGoalState != NULL && theGarrison->mGoalState->mKind == kGoalLoadGarrison) {
                     theGoal = theGarrison->mGoalState->Clone();
                 } else {

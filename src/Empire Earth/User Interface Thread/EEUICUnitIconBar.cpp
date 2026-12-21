@@ -526,7 +526,7 @@ long EEUICUnitIconBar::MouseLButtonUp()
         long theIndex = this->GetIconIndex();
         EEComplexUnit* theUnit = this->GetUnit(theIndex);
         if (theUnit) {
-            EEComplexUnit* theFirst = theGroup->GetUnit(0);
+            EEComplexUnit* theFirst = theGroup->GetFirstUnit();
             EEMessage* theMessage;
             if (!this->mShowCargo) {
                 if (UIControl::ControlKeyPressed()) {
@@ -556,11 +556,11 @@ long EEUICUnitIconBar::MouseLButtonUp()
                     gSoundManager->Play(sIconBarUpSound, 1.0f, 0.0f, 1.0f, false, NULL);
                     this->SetDirty(true);
                 }
-            } else if (theFirst->GetUnitClass()->IsTransport()) {
+            } else if (theFirst != NULL && theFirst->GetUnitClass()->IsTransport()) {
                 theMessage = new EEMImmediateCargoUnload(theFirst->GetUnitID(), theUnit->GetUnitID(), false);
                 gSoundManager->Play(sIconBarDownSound, 1.0f, 0.0f, 1.0f, false, NULL);
                 gCommunications->ProcessLocalUserInput(theMessage, kSlotNone);
-            } else if (theFirst->GetUnitClass()->IsAirBase()) {   // DEVIATION (AoC as a mod): an air base (the original named the units)
+            } else if (theFirst != NULL && theFirst->GetUnitClass()->IsAirBase()) {   // DEVIATION (AoC as a mod): an air base (the original named the units)
                 EEUnitClass* theClass = theUnit->GetUnitClass();
                 EEUnitGoal* theGoal = NULL;
                 // DEVIATION (AoC as a mod): Art of Conquest's families (no unit of Empire Earth is a space fighter)
@@ -633,7 +633,7 @@ long EEUICUnitIconBar::MouseRButtonUp()
                                                        kSlotNone);
             gSoundManager->Play(sIconBarDownSound, 1.0f, 0.0f, 1.0f, false, NULL);
         } else if (this->mShowCargo && theUnit) {
-            EEComplexUnit* theTransport = gWorld.GetCurrentPlayer()->mSelectedGroup->GetUnit(0);
+            EEComplexUnit* theTransport = gWorld.GetCurrentPlayer()->mSelectedGroup->GetFirstUnit();
             if (theTransport && theTransport->GetUnitClass()->IsTransport()) {
                 gCommunications->ProcessLocalUserInput(
                     new EEMImmediateCargoUnload(theTransport->GetUnitID(), theUnit->GetUnitID(), false), kSlotNone);

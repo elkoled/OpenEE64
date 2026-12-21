@@ -249,10 +249,13 @@ void EEClient::ExecuteRemovePlayer(unsigned char inPlayer, bool inWasBooted, boo
     if (!this->mWasBooted && !this->mHasLeftGame) {
         if (inPlayer == kSlotServer) {
             if (inPlayerIsOOS) {
-                gResource->GetString(IDS_HOST_IS_OUT_OF_SYNCH, theFormat);
-                gResource->GetString(IDS_MSG_GAME, theName);
-                sprintf(theText, theFormat, (const char*)gWorld.GetPlayerBySlot(0xfe)->mName);
-                gUserInterface->AddChatLogEntry(theColor, theName, theText, gWorldTable.GetLongValue(25) * 2, 0);
+                EEPlayer* theHostPlayer = gWorld.GetPlayerBySlot(0xfe);
+                if (theHostPlayer != NULL) {
+                    gResource->GetString(IDS_HOST_IS_OUT_OF_SYNCH, theFormat);
+                    gResource->GetString(IDS_MSG_GAME, theName);
+                    sprintf(theText, theFormat, (const char*)theHostPlayer->mName);
+                    gUserInterface->AddChatLogEntry(theColor, theName, theText, gWorldTable.GetLongValue(25) * 2, 0);
+                }
             }
             if (!this->mAllowServerMigration)
                 this->mIsServerLost = true;
@@ -272,7 +275,7 @@ void EEClient::ExecuteRemovePlayer(unsigned char inPlayer, bool inWasBooted, boo
                 this->mHasLeftGame = true;
                 gUIManager->DisplayMessage(theText, true, NULL, (EEUIFErrorCallback)CancelGameCallback, true);
             }
-        } else {
+        } else if (inPlayer < gWorld.mNumPlayers && gWorld.mPlayers[inPlayer] != NULL) {
             if (inPlayerIsOOS)
                 gResource->GetString(IDS_PLAYER_IS_OUT_OF_SYNCH, theFormat);
             else

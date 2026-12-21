@@ -146,9 +146,10 @@ void EEPhysics::AutoSave()
                 theTime.mDay, theTime.mHour, theTime.mMinute, theTime.mSecond, (const char*)gSavedGameExtension);
         gGamePreferences.mSettings.mLastAutoSave = theName;
         gGamePreferences.Save();
-        static_cast<NESynchronousServer*>(gCommunications)->SendToAllAndWait(
-            new EEMLoadOrSaveGame(theName, TMGetTime(), 0, 1, gCommunications->GetNumberOfCTsProcessedInPhysics(), 1),
-            15000, 12);
+        if (gCommunications != NULL && gCommunications->IsServer())
+            static_cast<NESynchronousServer*>(gCommunications)->SendToAllAndWait(
+                new EEMLoadOrSaveGame(theName, TMGetTime(), 0, 1, gCommunications->GetNumberOfCTsProcessedInPhysics(), 1),
+                15000, 12);
     }
 }
 

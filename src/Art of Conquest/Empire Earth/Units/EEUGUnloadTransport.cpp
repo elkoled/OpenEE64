@@ -52,8 +52,10 @@ void EEUGUnloadTransport::FindUnloadTiles()
     EEUCAirplane* theAirplaneClass = dynamic_cast<EEUCAirplane*>(this->mTransport->GetUnitClass());
     if (theTransportClass != NULL)
         theTransportClass->FindUnloadTiles(this->mTransport, &this->mDestination, &this->mUnloadTile, &this->mFirstCargoTile, &theTile);
-    else
+    else if (theAirplaneClass != NULL)
         theAirplaneClass->FindUnloadTiles(this->mTransport, &this->mDestination, &this->mUnloadTile, &this->mFirstCargoTile, &theTile);
+    else
+        return;
     this->mDestination = theTile;
 }
 
@@ -69,8 +71,10 @@ void EEUGUnloadTransport::Unload()
     float thePitch;
     if (dynamic_cast<EEUCAirplane*>(this->mTransport->GetUnitClass()) != 0)
         this->mTransport->mUnitClass->FireShot(this->mTransport);
-    else
+    else if (theTransportClass != NULL)
         theTransportClass->UnloadAt(this->mTransport, this->mDestination.mX, this->mDestination.mY);
+    else
+        return;
     if (theCount == this->mTransport->GetNumCargoUnits())
         return;
     EESoundObject* theSound = EESoundObject::Get(theTransportClass != NULL && theTransportClass->mUnitType == kUnitTypeTeleporter

@@ -94,7 +94,7 @@ void EEBuildGate(EETileCoordinate& inTile, long inPlayer, long inTechnology, lon
             theWalls.push_back(theUnits[i]);
     }
     std::vector<EEUnit*> theSide;
-    if (theWalls.size() == 0 || !EEDoesWallGateFit(inTile, inDirection, theWalls[0]->GetUnitClass()->GetUnitType(), theSide))
+    if (theWalls.size() < 5 || !EEDoesWallGateFit(inTile, inDirection, theWalls[0]->GetUnitClass()->GetUnitType(), theSide))
         return;
     long j;
     std::vector<EEUnit*>::iterator it;
@@ -114,6 +114,8 @@ void EEBuildGate(EETileCoordinate& inTile, long inPlayer, long inTechnology, lon
         thePiece->SetGateDirection(inDirection);
         theGate.push_back(thePiece);
     }
+    if (theGate.size() < 5)
+        return;
     theGate[4]->mComplexUnit->GetPosition(thePost4);
     theGate[0]->GetComplexUnit()->GetPosition(thePost0);
     double theZ = min(::gWorld.GetMap()->mTerrainMesh.GetMeshZ(thePost4.GetX(), thePost4.GetY()),

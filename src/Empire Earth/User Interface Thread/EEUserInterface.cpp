@@ -247,16 +247,22 @@ void EEUserInterface::ResizeGameScreen(unsigned long inWidth, unsigned long inHe
     // simulation loads textures too (a scenario's effects), and while the screen is set up again there is none to
     // load them onto: a crash when the screen is changed while a game runs (Alt+Enter), which the original, whose
     // game stands still behind its settings form, does not do
-    if (gMiniMap != NULL)
+    bool theLockedUI = (gUIManager != NULL);
+    bool theLockedWorld = (gMiniMap != NULL);
+    if (theLockedUI)
+        gUIManager->LockUIForCopyData();
+    if (theLockedWorld)
         gWorld.mLock->WriteLock();
     EEChangeGameScreen(inWidth, inHeight, inFlag);
     gUIManager->RelayoutAllForms();
     if (theWasShown)
         gMousePointer->mThread->Post(0x404, NULL, NULL, true);
-    if (gMiniMap == NULL)
-        return;
-    gMiniMap->RedrawAll();
-    gWorld.mLock->WriteUnlock();
+    if (gMiniMap != NULL)
+        gMiniMap->RedrawAll();
+    if (theLockedWorld)
+        gWorld.mLock->WriteUnlock();
+    if (theLockedUI)
+        gUIManager->UnlockUIForCopyData();
 }
 
 // DEVIATION: not in the original (windowed mode). In a window the game's size is the window's: called when the
@@ -689,7 +695,7 @@ void EEUserInterface::LeaveMap(UIForm* inForm, bool inFlag)
     if (inFlag)   // DEVIATION: the chosen resolution (was 1024x768: the menus' size)
         this->ResizeGameScreen(gGameWindowWidth, gGameWindowHeight, true, false);
     if (inForm != NULL) {
-        while (gUIManager->GetCurrentForm() != gUIManager->GetMainGameForm())
+        while (gUIManager->GetCurrentForm() != NULL && gUIManager->GetCurrentForm() != gUIManager->GetMainGameForm())
             gUIManager->Pop();
         if (inForm == gUIManager->GetFormByID(kFormPostGameSummary) && gWorld.mStatistics.GetRecords().size() == 1)
             gUIManager->Pop();
@@ -1367,7 +1373,8 @@ void EEUserInterface::HandleMessage(unsigned long inMessage, LONG_PTR inParamete
             EEABootClientFromCanceledGame* theAction = new EEABootClientFromCanceledGame(IDS_HOST_OF_THIS_GAME_HAS_GONE);
             gUserInterface->PostAction(theAction);
             theAction->Dereference();
-            static_cast<NESynchronousClient*>(gCommunications)->Disconnect();
+            if (gCommunications != NULL && gCommunications->IsClient())
+                static_cast<NESynchronousClient*>(gCommunications)->Disconnect();
             if (gCommunications != NULL)
                 delete gCommunications;
             gCommunications = new EEClient;
@@ -1509,12 +1516,17 @@ void EEUserInterface::HandleMessage(unsigned long inMessage, LONG_PTR inParamete
         break;
     case 0x442:
         this->ShowLagStatus((unsigned short)inParameter1, (unsigned long)inParameter2 > 0);
+        break;
     case 0x443:
         gUIManager->LockUIForCopyData();
-        if (gUIManager->IsFormVisible(gUIManager->GetFormByID(kFormSplash)))
-            (static_cast<UIStatusBar*>(gUIManager->GetFormByID(kFormSplash)->GetControl(inParameter1 + 0x14)))
-                ->SetCurrentRangeValue(inParameter2);
+        if (gUIManager->IsFormVisible(gUIManager->GetFormByID(kFormSplash))) {
+            UIForm* theSplash = gUIManager->GetFormByID(kFormSplash);
+            UIEntity* theControl = theSplash != NULL ? theSplash->GetControl(inParameter1 + 0x14) : NULL;
+            if (theControl != NULL)
+                (static_cast<UIStatusBar*>(theControl))->SetCurrentRangeValue(inParameter2);
+        }
         gUIManager->UnlockUIForCopyData();
+        break;
     case 0x431:
         this->mMessageQueueDone->Set();
         break;
@@ -1535,10 +1547,17 @@ void EEUserInterface::UpdateInterface()
     gISMouse->HoldPointer(gMouse->mIsFrozen);   // DEVIATION: raw motion while the camera has the pointer frozen
     gMouse->Update();
     gMouse->mInputLock->Leave();
+    // Match global lock hierarchy (mCriticalSection -> gWorld.mLock) used by EEGraphics::FrameStarting
+    // and ProcessActions to prevent ABBA deadlock when Physics waits on gWorld.mLock->WriteLock().
+    bool theShowUI = !EELobbyIsShown();
+    if (theShowUI)
+        gUIManager->LockUIForCopyData();
     gWorld.mLock->ReadLock();
-    if (!EELobbyIsShown())
+    if (theShowUI)
         gUIManager->UpdateUI(gMouse->mPosition);
     gWorld.mLock->ReadUnlock();
+    if (theShowUI)
+        gUIManager->UnlockUIForCopyData();
     // DEVIATION: the system's pointer shows the picture the UI just chose (no lock held: it takes the render lock)
     gMouse->UpdateSystemPointer();
     this->ProcessActions();

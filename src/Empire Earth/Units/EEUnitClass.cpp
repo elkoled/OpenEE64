@@ -3330,7 +3330,7 @@ void EEUnitClass::FindPath(EEComplexUnit* inUnit)
                     } else {
                         for (RTSTileUnitNode* theNode = gWorld.mMap->GetTile(theTile.GetX(), theTile.GetY())->mUnits;
                              theNode != NULL; theNode = theNode->mNext)
-                            theLeft++;
+                            theLeft = static_cast<int32_t>(static_cast<uint32_t>(theLeft) + 1u);   // preserve retail 32-bit signed wrap from 0x7fffffff for cross-OS lockstep parity
                     }
                 }
                 // the right side (a squeeze beside the unit settles it)
@@ -4358,19 +4358,25 @@ void EEUnitClass::UpdateBuilding(EEComplexUnit* inUnit)
                                     EEUnitGoal* theGoal;
                                     if ((*i)->Suits(theCreated)) {
                                         if ((*i)->mKind == kGoalBuildRepair) {
-                                            theCreated->AddBuildTarget(dynamic_cast<EEUGBuildRepair*>(*i)->mTarget);
+                                            EEUGBuildRepair* theBuild = dynamic_cast<EEUGBuildRepair*>(*i);
+                                            if (theBuild != NULL && theBuild->mTarget != NULL)
+                                                theCreated->AddBuildTarget(theBuild->mTarget);
                                             continue;
                                         } else if ((*i)->mKind == kGoalLoadGarrison) {
                                             EEUGLoadGarrison* theLoad = dynamic_cast<EEUGLoadGarrison*>(*i);
+                                            if (theLoad == NULL || theLoad->mContainer == NULL)
+                                                continue;
                                             if (theCreated->GetUnitClass()->mCanGarrison) {
                                                 theGoal = theLoad->Clone();
                                                 if (theGoal->IsLoadGoal())
                                                     theGoal->AddCreatedUnit(theCreated);
-                                                if (theLoad->mContainer->mActiveGoal != NULL)
-                                                    dynamic_cast<EEUGLoadGarrison*>(theLoad->mContainer->mActiveGoal)->AddUnit(theCreated);
+                                                if (theLoad->mContainer->mActiveGoal != NULL) {
+                                                    EEUGLoadGarrison* theContainerGoal =
+                                                        dynamic_cast<EEUGLoadGarrison*>(theLoad->mContainer->mActiveGoal);
+                                                    if (theContainerGoal != NULL)
+                                                        theContainerGoal->AddUnit(theCreated);
+                                                }
                                             } else {
-                                                if (theLoad->mContainer == NULL)
-                                                    continue;
                                                 theLoad->mContainer->GetPosition(theGoalPosition);
                                                 theGoal = new EEUGLocation(&theGoalPosition, false, true, false, 0.0f, false, 0);
                                             }
@@ -4402,8 +4408,9 @@ void EEUnitClass::UpdateBuilding(EEComplexUnit* inUnit)
                                         }
                                     }
                                     if (theGoal->mKind == kGoalAttackUnit && (theCreated->GetUnitClass()->GetCategory() == kUnitCategoryLandCitizen || theCreated->GetUnitClass()->GetCategory() == kUnitCategoryNavalCitizen)) {
-                                        EEUnit* theTarget = dynamic_cast<EEUGAttackUnit*>(theGoal)->mTarget;
-                                        if (theCreated->CanGather(theTarget, theTarget->GetTileX(), theTarget->GetTileY(), false, true)) {
+                                        EEUGAttackUnit* theAttackGoal = dynamic_cast<EEUGAttackUnit*>(theGoal);
+                                        EEUnit* theTarget = theAttackGoal != NULL ? theAttackGoal->mTarget : NULL;
+                                        if (theTarget != NULL && theCreated->CanGather(theTarget, theTarget->GetTileX(), theTarget->GetTileY(), false, true)) {
                                             EEUnitGoal* theGather = new EEUGGather(theTarget, 0, true);
                                             delete theGoal;
                                             theGoal = theGather;

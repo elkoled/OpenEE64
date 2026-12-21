@@ -413,11 +413,16 @@ void EEComplexUnit::QueueResearch(long inTechnology, bool inFront)
 // Stops the citizen's goals and puts the target first in its build queue, keeping a current build target
 void EEComplexUnit::OrderRepair(EEUnit* inTarget)
 {
+    if (inTarget == NULL)
+        return;
     EEUnit* theTarget;
     if (this->mGoalState != NULL && this->mGoalState->mKind == kGoalBuildRepair) {
-        theTarget = dynamic_cast<EEUGBuildRepair*>(this->GetGoal())->mTarget;
-        theTarget->Reference();
-        this->mCitizenBuildQueue.push_front(theTarget);
+        EEUGBuildRepair* theBuildGoal = dynamic_cast<EEUGBuildRepair*>(this->GetGoal());
+        theTarget = theBuildGoal != NULL ? theBuildGoal->mTarget : NULL;
+        if (theTarget != NULL) {
+            theTarget->Reference();
+            this->mCitizenBuildQueue.push_front(theTarget);
+        }
     }
     this->DropFinishedGoals(0);
     this->ClearGoals(0);
@@ -435,6 +440,8 @@ void EEComplexUnit::OrderRepair(EEUnit* inTarget)
 // Appends a building to the citizen's build queue unless it is already queued
 void EEComplexUnit::AddBuildTarget(EEUnit* inTarget)
 {
+    if (inTarget == NULL)
+        return;
     std::deque<EEUnit*>::iterator theIterator = std::find(this->mCitizenBuildQueue.begin(), this->mCitizenBuildQueue.end(), inTarget);
     if (theIterator == this->mCitizenBuildQueue.end()) {
         inTarget->Reference();
@@ -1387,12 +1394,28 @@ EE_OVERRIDABLE(simulation)
 void EEComplexUnit::KillCargo()
 {
     while (this->mCargo.size() != 0) {
+        size_t theBefore = this->mCargo.size();
         EEComplexUnit* theCargo = this->mCargo.back();
+        // Hold a temporary reference across Kill/unlink so statistics below never touch a freed unit.
+        theCargo->Reference();
         theCargo->Kill(0, 0, 0);
-        if (theCargo->mPreviousPart != NULL || UShutdownInProgress())
+        // Guard against an already-dead or detached cargo unit not unlinking itself inside Kill(), which would loop forever.
+        if (this->mCargo.size() >= theBefore) {
+            if (theCargo->mContainer == this)
+                this->ReleaseCargo(theCargo);
+            if (this->mCargo.size() >= theBefore) {
+                this->mCargo.pop_back();
+                theCargo->Dereference();
+            }
+        }
+        if (theCargo->mPreviousPart != NULL || UShutdownInProgress()) {
+            theCargo->Dereference();
             continue;
-        if (gPhysics->GetUnitSwapKind(theCargo) == 1)
+        }
+        if (gPhysics->GetUnitSwapKind(theCargo) == 1) {
+            theCargo->Dereference();
             continue;
+        }
         if (theCargo->mUnitClass->GetUnitType() != kUnitTypePathPoint) {
             long theCategory = theCargo->mUnitClass->mCategory;
             if (theCategory == kUnitCategoryBuilding || theCategory == kUnitCategoryBuilding19 || theCategory == kUnitCategoryGate || theCategory == kUnitCategoryMiningBuilding
@@ -1404,6 +1427,7 @@ void EEComplexUnit::KillCargo()
         long theSeries = EEAddDeadUnitStatistic(theCargo);
         if (theSeries != 0)
             theCargo->mPlayer->mSavedGroups.Lower(theSeries, 1);
+        theCargo->Dereference();
     }
 }
 #endif   // EE_AOC

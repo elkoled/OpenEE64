@@ -371,13 +371,29 @@ void EEComplexUnit::KillCargo()
 {
     // NEAR: the original keeps this in a frame slot and &mCargo in ebx (a frame: push ebp/leave)
     while (this->mCargo.size() != 0) {
+        size_t theBefore = this->mCargo.size();
         EEComplexUnit* theCargo = this->mCargo.back();
+        // Hold a temporary reference across Kill/unlink so statistics below never touch a freed unit.
+        theCargo->Reference();
         theCargo->Kill(0, 0, 0);
-        if (theCargo->mPreviousPart != NULL || UShutdownInProgress())
+        // Guard against an already-dead or detached cargo unit not unlinking itself inside Kill(), which would loop forever.
+        if (this->mCargo.size() >= theBefore) {
+            if (theCargo->mContainer == this)
+                this->ReleaseCargo(theCargo);
+            if (this->mCargo.size() >= theBefore) {
+                this->mCargo.pop_back();
+                theCargo->Dereference();
+            }
+        }
+        if (theCargo->mPreviousPart != NULL || UShutdownInProgress()) {
+            theCargo->Dereference();
             continue;
+        }
         long theKind = gPhysics->GetUnitSwapKind(this);
-        if (theKind == 1)
+        if (theKind == 1) {
+            theCargo->Dereference();
             continue;
+        }
         if (theCargo->mUnitClass->GetUnitType() != kUnitTypePathPoint && theKind != 5 && theKind != 6 && theKind != 7
             && theKind != 8) {
             long theCategory = theCargo->mUnitClass->mCategory;
@@ -390,6 +406,7 @@ void EEComplexUnit::KillCargo()
         long theSeries = EEAddDeadUnitStatistic(theCargo);
         if (theSeries != 0)
             theCargo->mPlayer->mSavedGroups.Lower(theSeries, 1);
+        theCargo->Dereference();
     }
 }
 

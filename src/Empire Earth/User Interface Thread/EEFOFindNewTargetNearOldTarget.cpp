@@ -1598,8 +1598,9 @@ void EEFindNewTargetNearOld(EEComplexUnit* inUnit, EEComplexUnit* inTarget)
         if (!EEFindNewTarget(&theScreen, inUnit->GetLoadGoal(), inUnit, &theTile, 2, true, 0))
             EEDebugTrace(">>> SHAWN %d could not find a target.\n", inTarget->GetUnitClass()->GetName());
     } else {
-        theLink = inTarget->GetOutermostCarrier()->mNextPart;
-        while (true) {
+        EEComplexUnit* theCarrier = inTarget->GetOutermostCarrier();
+        theLink = theCarrier != NULL ? theCarrier->mNextPart : NULL;
+        while (theLink != NULL) {
             if (!(theLink->mNextPart != NULL))
                 break;
             if (!theLink->mUnitClass->IsPartLeftOut(theLink) && !inUnit->IsTargetIgnored(theLink, false)) {
@@ -1608,15 +1609,20 @@ void EEFindNewTargetNearOld(EEComplexUnit* inUnit, EEComplexUnit* inTarget)
             }
             theLink = theLink->mNextPart;
         }
+        if (theLink == NULL)
+            theLink = inTarget;
         if (inTarget->mUnitClass->GetCategory() == kUnitCategoryGate) {
-            EEComplexUnit* theFirst = dynamic_cast<EEUCGate*>(inTarget->mUnitClass)->GetLastLinkedCarrier(
-                theLink->GetOutermostCarrier());
-            EEComplexUnit* theSecond = dynamic_cast<EEUCGate*>(inTarget->GetUnitClass())->GetLastLinked(
-                theFirst->GetOutermostCarrier());
-            float theDistance = inUnit->DistanceSquaredTo(theFirst);
-            theLink = theFirst;
-            if (inUnit->DistanceSquaredTo(theSecond) < theDistance)
-                theLink = theSecond;
+            EEUCGate* theGateClass = dynamic_cast<EEUCGate*>(inTarget->mUnitClass);
+            if (theGateClass != NULL) {
+                EEComplexUnit* theFirst = theGateClass->GetLastLinkedCarrier(theLink->GetOutermostCarrier());
+                if (theFirst != NULL) {
+                    EEComplexUnit* theSecond = theGateClass->GetLastLinked(theFirst->GetOutermostCarrier());
+                    float theDistance = inUnit->DistanceSquaredTo(theFirst);
+                    theLink = theFirst;
+                    if (theSecond != NULL && inUnit->DistanceSquaredTo(theSecond) < theDistance)
+                        theLink = theSecond;
+                }
+            }
         }
         theTile.mX = theLink->GetTileX();
         theTile.mY = theLink->GetTileY();

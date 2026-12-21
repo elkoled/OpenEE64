@@ -478,7 +478,7 @@ void EEServer::ExecuteRemovePlayer(unsigned char inPlayer, bool inWasBooted, boo
                 sprintf(theText, "%s", (const char*)theFormat);   // a resource text, not a format
                 gUIManager->DisplayMessage(theText, true, NULL, (EEUIFErrorCallback)CancelGameCallback, true);
             }
-        } else {
+        } else if (inPlayer < gWorld.mNumPlayers && gWorld.mPlayers[inPlayer] != NULL) {
             if (inPlayerIsOOS)
                 gResource->GetString(IDS_PLAYER_IS_OUT_OF_SYNCH, theFormat);
             else

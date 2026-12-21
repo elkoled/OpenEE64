@@ -1082,19 +1082,25 @@ bool EEUnitClass::ProduceUnit(EEComplexUnit* inUnit, EEUnitClass* inClass, bool 
                     EEUnitGoal* theGoal;
                     if ((*i)->Suits(theCreated)) {
                         if ((*i)->mKind == kGoalBuildRepair) {
-                            theCreated->AddBuildTarget(dynamic_cast<EEUGBuildRepair*>(*i)->mTarget);
+                            EEUGBuildRepair* theBuild = dynamic_cast<EEUGBuildRepair*>(*i);
+                            if (theBuild != NULL && theBuild->mTarget != NULL)
+                                theCreated->AddBuildTarget(theBuild->mTarget);
                             continue;
                         } else if ((*i)->mKind == kGoalLoadGarrison) {
                             EEUGLoadGarrison* theLoad = dynamic_cast<EEUGLoadGarrison*>(*i);
+                            if (theLoad == NULL || theLoad->mContainer == NULL)
+                                continue;
                             if (theCreated->GetUnitClass()->mCanGarrison) {
                                 theGoal = theLoad->Clone();
                                 if (theGoal->IsLoadGoal())
                                     theGoal->AddCreatedUnit(theCreated);
-                                if (theLoad->mContainer->mActiveGoal != NULL)
-                                    dynamic_cast<EEUGLoadGarrison*>(theLoad->mContainer->mActiveGoal)->AddUnit(theCreated);
+                                if (theLoad->mContainer->mActiveGoal != NULL) {
+                                    EEUGLoadGarrison* theContainerGoal =
+                                        dynamic_cast<EEUGLoadGarrison*>(theLoad->mContainer->mActiveGoal);
+                                    if (theContainerGoal != NULL)
+                                        theContainerGoal->AddUnit(theCreated);
+                                }
                             } else {
-                                if (theLoad->mContainer == NULL)
-                                    continue;
                                 theLoad->mContainer->GetPosition(theGoalPosition);
                                 theGoal = new EEUGLocation(&theGoalPosition, false, true, false, 0.0f, false, 0);
                             }
@@ -1128,8 +1134,9 @@ bool EEUnitClass::ProduceUnit(EEComplexUnit* inUnit, EEUnitClass* inClass, bool 
                         }
                     }
                     if (theGoal->mKind == kGoalAttackUnit && (theCreated->GetUnitClass()->GetCategory() == kUnitCategoryLandCitizen || theCreated->GetUnitClass()->GetCategory() == kUnitCategoryNavalCitizen)) {
-                        EEUnit* theTarget = dynamic_cast<EEUGAttackUnit*>(theGoal)->mTarget;
-                        if (theCreated->CanGather(theTarget, theTarget->GetTileX(), theTarget->GetTileY(), false, true)) {
+                        EEUGAttackUnit* theAttackGoal = dynamic_cast<EEUGAttackUnit*>(theGoal);
+                        EEUnit* theTarget = theAttackGoal != NULL ? theAttackGoal->mTarget : NULL;
+                        if (theTarget != NULL && theCreated->CanGather(theTarget, theTarget->GetTileX(), theTarget->GetTileY(), false, true)) {
                             EEUnitGoal* theGather = new EEUGGather(theTarget, 0, true);
                             delete theGoal;
                             theGoal = theGather;

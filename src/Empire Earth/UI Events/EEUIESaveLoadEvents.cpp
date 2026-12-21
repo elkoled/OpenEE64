@@ -146,7 +146,11 @@ static void PostSaveAction(UIForm* inAction)
 // likewise for a saved game: the "form" is the EEMLoadOrSaveGame message
 static void SendSaveMessage(UIForm* inMessage)
 {
-    static_cast<NESynchronousServer*>(gCommunications)->SendToAllAndWait(reinterpret_cast<NEMessage*>(inMessage), 15000, 12);
+    NEMessage* theMessage = reinterpret_cast<NEMessage*>(inMessage);
+    if (gCommunications != NULL && gCommunications->IsServer())
+        static_cast<NESynchronousServer*>(gCommunications)->SendToAllAndWait(theMessage, 15000, 12);
+    else if (theMessage != NULL)
+        theMessage->Dereference();
     sSaved = true;
 }
 

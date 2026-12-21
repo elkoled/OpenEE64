@@ -2541,6 +2541,8 @@ EEComplexUnit* EEPlayer::GetNextComplexUnit(EEUnit* inUnit)
 // NEAR (71.9): registers only (the original caches TMGetTime in edi and the delay in ebx)
 void EEPlayer::PlayAcknowledgement(EEComplexUnit* inUnit)
 {
+    if (inUnit == NULL)
+        return;
     if (this->mLastAcknowledgedGroup == this->mActiveGroup->mChangeTime) {
         unsigned long theDelay = gWorldTable.GetLongValue(83);
         if (TMGetTime() - this->mLastAcknowledgementTime <= theDelay)

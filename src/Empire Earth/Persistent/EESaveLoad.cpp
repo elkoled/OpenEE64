@@ -431,9 +431,10 @@ long MuteForSaveLoad(bool inLoading, bool inQuiet)
     PlatSleep(0x282);
     if (inQuiet || gCommunications == NULL || !gCommunications->IsServer() || inLoading != true)
         return 0;
-    gUIManager->LockUIForCopyData();
-    gUIManager->SwapForm(gUIManager->GetFormByID(kFormSplash));
-    gUIManager->UnlockUIForCopyData();
+    // Post the splash form switch to the UI thread instead of acquiring gUIManager->mCriticalSection while
+    // Physics holds gWorld.mLock->WriteLock() (avoids ABBA deadlock with EEGraphics::FrameStarting).
+    if (gUserInterface != NULL && gUIManager != NULL)
+        gUserInterface->OpenForm(gUIManager->GetFormByID(kFormSplash));
     return 0;
 }
 
