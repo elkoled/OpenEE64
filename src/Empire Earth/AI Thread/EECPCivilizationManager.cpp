@@ -1013,9 +1013,9 @@ long EECPCivilizationManager::Restore(unsigned long inMajorVersion, unsigned lon
                 theFortress->Reference();
             }
         }
-        this->mNextGarrisonTime += gPhysics->mGameTime;
-        this->mNextMoraleBuildingTime += gPhysics->mGameTime;
-        this->mNextFortressTime += gPhysics->mGameTime;
+        this->mNextGarrisonTime = static_cast<uint32_t>(this->mNextGarrisonTime + gPhysics->mGameTime);
+        this->mNextMoraleBuildingTime = static_cast<uint32_t>(this->mNextMoraleBuildingTime + gPhysics->mGameTime);
+        this->mNextFortressTime = static_cast<uint32_t>(this->mNextFortressTime + gPhysics->mGameTime);
     }
     return theResult;
 }

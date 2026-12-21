@@ -933,7 +933,7 @@ long EECPWallManager::Restore(unsigned long inMajorVersion, unsigned long inMino
             this->mGates.push_back(theUnit);
         }
     }
-    this->mNextTime += gPhysics->mGameTime;
+    this->mNextTime = static_cast<uint32_t>(this->mNextTime + gPhysics->mGameTime);
     return 0;
 }
 

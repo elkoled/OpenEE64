@@ -1466,7 +1466,7 @@ long EECPBuildManager::Restore(unsigned long inMajorVersion, unsigned long inMin
     this->CollectSiteTiles(2);
     this->mSpaceSites.clear();
     this->CollectSiteTiles(4);
-    this->mNextUpdateTime += gPhysics->mGameTime;
+    this->mNextUpdateTime = static_cast<uint32_t>(this->mNextUpdateTime + gPhysics->mGameTime);
     return 0;
 }
 
