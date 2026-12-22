@@ -4606,8 +4606,10 @@ void EEMLockUnlock::Execute()
             EEComplexUnit* theUnit = theGroup->GetUnit(i);
             EEUCGate* theGate = dynamic_cast<EEUCGate*>(theUnit->GetUnitClass());
             theUnit->SetLocked(this->mIsLocked);
+            // NeoEE's client leaves the loop at a unit that is no gate (the original reads its parts through NULL): the
+            // gates after it in the selection keep their lock there, which paths depend on
             if (theGate == NULL)
-                continue;
+                break;
             // a gate built as a single piece (scenario Create effect) has no second or fourth part
             EEComplexUnit* thePart = theGate->GetSecondPart(theUnit);
             if (thePart != NULL)

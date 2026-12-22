@@ -6453,6 +6453,9 @@ void EEStepAsideFromSite(EEUnit* inUnit, EEUnitClass* inClass, EEPlayer* inPlaye
     }
     for (i = 0; theTiles.size() > 0 && i < theTiles.size(); i++) {
         EETile* theMapTile = ::gWorld.GetMap()->RTSMap::GetTile(theTiles[i].GetX(), theTiles[i].GetY());
+        // A footprint at the map's edge can cover tiles outside it (the original reads through NULL there)
+        if (theMapTile == NULL)
+            continue;
         for (RTSTileUnitNode* theNode = theMapTile->mUnits; theNode != NULL; theNode = theNode->mNext) {
             EEUnit* theOther = theNode->mUnit;
             EEComplexUnit* theComplexUnit;
