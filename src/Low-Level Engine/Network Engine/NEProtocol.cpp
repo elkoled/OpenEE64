@@ -140,12 +140,15 @@ long NEProtocol::Close(NEServer* inServer)
 long NEProtocol::Connect(const UString& inName, const UString& inHost, const UWideString& inAddress,
                          unsigned long inPort, TSEvent* inEvent, NEConnection*& outConnection, unsigned long inTimeout)
 {
-    outConnection = new NEConnection(this);
-    long theResult = (*this->mConnect)(inName, inHost, inAddress, inPort, inEvent, outConnection, inTimeout);
+    // Fix: given out once it is connected: the client's receive thread, which runs already when a player reconnects to
+    // a new host, used it before
+    NEConnection* theConnection = new NEConnection(this);
+    long theResult = (*this->mConnect)(inName, inHost, inAddress, inPort, inEvent, theConnection, inTimeout);
     if (theResult != kErrorOK) {
-        delete outConnection;
-        outConnection = NULL;
+        delete theConnection;
+        theConnection = NULL;
     }
+    outConnection = theConnection;
     return theResult;
 }
 

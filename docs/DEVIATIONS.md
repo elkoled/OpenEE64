@@ -9868,8 +9868,9 @@ nothing else and are gone.
   carries them in one message of 4 bytes each.
 - **What we do:** our bar has no limit (below), and the server reads at most 512 bytes of a client's datagram: a
   message of more than about 125 units was discarded: a joined player saw the units selected, and the next order went
-  to those selected before. Past 63 units, the rest follow in `EEMAddUnitsToSelectedGroup` messages, as a box's do.
-- **Lockstep and retail players:** 63 units or fewer: the original's message, byte for byte. More: only messages the
+  to those selected before. Up to 110 units go in the one message. Of more, the first 63 do, and the rest follow in
+  `EEMAddUnitsToSelectedGroup` messages, as a box's do.
+- **Lockstep and retail players:** 110 units or fewer: the original's message, byte for byte. More: only messages the
   original's own shift-boxes produce.
 - **Off switch:** none.
 

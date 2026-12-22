@@ -1,5 +1,6 @@
 // C:\EEX\Low-Level Engine\Thread System\TSScheduler.cpp
 // Unit flags (calibrated, docs/CALIBRATION.md "lle"): -O1 -G6 -MD -GR -DLOWLEVELENGINE_EXPORTS
+#include <mutex>
 #include <windows.h>
 #include <algorithm>
 
@@ -15,6 +16,13 @@
 // SYNTHETIC: LLE 0x10053e83
 
 std::vector<TSThread*> TSScheduler::sThreads;
+
+// Fix: threads look themselves up (GetCurrentThreadIndex) while the interface thread makes and destroys others
+static std::mutex& ThreadsLock()
+{
+    static std::mutex* sLock = new std::mutex();
+    return *sLock;
+}
 
 // FUNCTION: LLE 0x10053e9e
 // Creates a critical section; kErrorOutOfMemory if the allocation fails
@@ -82,7 +90,10 @@ long TSScheduler::CreateThread(TSThread*& outThread, unsigned long (*inFunction)
 {
     outThread = new TSThread(inFunction, inParameter, inStackSize, inSuspended);
     if (outThread) {
-        TSScheduler::sThreads.push_back(outThread);
+        {
+            std::lock_guard<std::mutex> theGuard(ThreadsLock());
+            TSScheduler::sThreads.push_back(outThread);
+        }
         return outThread->StartThread(inStackSize);
     }
     return kErrorOutOfMemory;
@@ -94,6 +105,7 @@ long TSScheduler::CreateThread(PlatThread* inHandle, unsigned long inThreadID, b
 {
     TSThread* theThread = new TSThread(inHandle, inThreadID, inSuspended);
     if (theThread) {
+        std::lock_guard<std::mutex> theGuard(ThreadsLock());
         TSScheduler::sThreads.push_back(theThread);
         return kErrorOK;
     }
@@ -130,13 +142,16 @@ long TSScheduler::DestroyThread(TSThread* inThread)
 {
     long theResult = kErrorOK;
     if (inThread) {
-        std::vector<TSThread*>::iterator theThread = std::find(TSScheduler::sThreads.begin(), TSScheduler::sThreads.end(), inThread);
-        if (theThread != TSScheduler::sThreads.end()) {
+        {
+            std::lock_guard<std::mutex> theGuard(ThreadsLock());
+            std::vector<TSThread*>::iterator theThread = std::find(TSScheduler::sThreads.begin(), TSScheduler::sThreads.end(), inThread);
+            if (theThread != TSScheduler::sThreads.end())
+                TSScheduler::sThreads.erase(theThread);
+            else
+                theResult = kErrorNotFound;
+        }
+        if (theResult == kErrorOK)
             delete inThread;
-            TSScheduler::sThreads.erase(theThread);
-            theResult = kErrorOK;
-        } else
-            theResult = kErrorNotFound;
     }
     return theResult;
 }
@@ -147,6 +162,7 @@ TSThread* TSScheduler::GetCurrentThread()
 {
     TSThread* theThread = NULL;
     unsigned long theThreadID = PlatCurrentThreadId();
+    std::lock_guard<std::mutex> theGuard(ThreadsLock());
     for (unsigned long i = 0; i < TSScheduler::sThreads.size(); i++)
         if (TSScheduler::sThreads[i]->mThreadID == theThreadID) {
             theThread = TSScheduler::sThreads[i];
@@ -161,6 +177,7 @@ unsigned long TSScheduler::GetCurrentThreadIndex()
 {
     unsigned long theIndex = (unsigned long)-1;
     unsigned long theThreadID = PlatCurrentThreadId();
+    std::lock_guard<std::mutex> theGuard(ThreadsLock());
     for (unsigned long i = 0; i < TSScheduler::sThreads.size(); i++)
         if (TSScheduler::sThreads[i]->mThreadID == theThreadID) {
             theIndex = i;

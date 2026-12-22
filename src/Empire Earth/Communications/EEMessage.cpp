@@ -3947,28 +3947,32 @@ bool EEMLoadMainScreenResponse::IsResponse(NEMessage* inMessage)
 }
 
 bool gLocalPlayerOut;                      // 0x4e6099 (.bss between this unit's Execute statics 0x4e6098/0x4e609a; ee/EEMessage.h)
+// The answers to the load-main-screen message so far. Fix: cleared as each game's message goes out (the function's own
+// static: a late or second answer to one game's was counted in the next)
+static unsigned char sNumMainScreenResponses;
+
 // FUNCTION: EXE 0x4c0b60
 // Server: counts each slot's first response; once every human (minus dropped loaders) has answered, starts the game
 void EEMLoadMainScreenResponse::Execute()
 {
     static std::vector<unsigned char> sResponses;
-    static unsigned char sNumResponses;
     unsigned long theTime;
     if (gCommunications->IsServer()) {
-        if (sNumResponses == 0)
+        if (sNumMainScreenResponses == 0)
             sResponses.clear();
         if (std::find(sResponses.begin(), sResponses.end(), this->mSlot) == sResponses.end()) {
             sResponses.push_back(this->mSlot);
             if (this->mPlayerID != 0xff)
-                sNumResponses++;
-            if (sNumResponses == static_cast<EEServer*>(gCommunications)->GetNumHumanPlayers() - static_cast<EEServer*>(gCommunications)->mNumDroppedLoaders) {
+                sNumMainScreenResponses++;
+            // Fix: >= (it was ==): a player who answered and then dropped is among the answers and taken off the players
+            if (sNumMainScreenResponses >= static_cast<EEServer*>(gCommunications)->GetNumHumanPlayers() - static_cast<EEServer*>(gCommunications)->mNumDroppedLoaders) {
                 theTime = TMGetTime();
                 NEMStartGame* theMessage = new NEMStartGame(theTime);
                 if (theMessage) {
                     static_cast<EEServer*>(gCommunications)->mLoadState = 0;
                     gCommunications->ProcessLocalUserInput(theMessage, kSlotNone);
                     static_cast<EEServer*>(gCommunications)->SetGameState(2);
-                    sNumResponses = 0;
+                    sNumMainScreenResponses = 0;
                 }
             }
         }
@@ -5098,7 +5102,7 @@ void EEMPayTribute::Execute()
     EEPlayer* theFrom = gWorld.GetPlayerBySlot(this->GetOriginatingSlot());
     EEPlayer* theTo = gWorld.mPlayers[this->mReceiver];
     unsigned long theAmount;
-    char theNumber[8];
+    char theNumber[16];   // Fix: 8 held 7 digits (NeoEE's unlimited resources: up to 10)
     theAmount = this->mFood;
     if (theAmount > 0) {
         theFrom->AddTribute(0, 2, theAmount);
@@ -7957,6 +7961,7 @@ void EEMStartLoadingResponse::Execute()
             if (theNumResponses + 1 == theServer->GetNumHumanPlayers()) {
                 theServer->SendPlayerSlotInfo();
                 theServer->mLoadState = 2;
+                sNumMainScreenResponses = 0;
                 gCommunications->ProcessLocalUserInput(new EEMLoadMainScreen((unsigned char)0), kSlotNone);
             }
         }

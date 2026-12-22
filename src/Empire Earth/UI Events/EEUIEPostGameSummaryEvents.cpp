@@ -409,7 +409,8 @@ void AddStatusBar(UIForm* inForm, UIStatusBar* inControl, const UGraph& inGraph,
     else
         theLowIsBest = false;
     theStatusBar->SetStringTableID(inControl->GetStringTableID());
-    *theStatusBar->GetGEText() = *inControl->GetGEText();
+    if (theStatusBar != inControl)   // Fix: the first bar is the template itself: a copy onto itself let go of its font
+        *theStatusBar->GetGEText() = *inControl->GetGEText();
     long theValue = inGraph.GetSeries(theSeries).GetMaxY();
     if (inText.GetLength() > 0)
         theString = inText;

@@ -539,6 +539,15 @@ void NEHolePunch::HostClose(PlatSocket inSocket)
     sActiveHostThread = NULL;
     sActiveHostSocket = PLAT_SOCKET_INVALID;
     sActiveHostCancel.store(false);
+    // Fix: an arrival the thread had not taken is not the next game's: its thread took it for the same joiner's and
+    // stopped opening the way
+    if (sAwaitedLock != NULL) {
+        PlatMutexLock(sAwaitedLock);
+        sAwaited.clear();
+        sArrived.clear();
+        sAwaitedCount = 0;
+        PlatMutexUnlock(sAwaitedLock);
+    }
 }
 
 // The host's thread. While the exchange with the server is open, it takes each joiner the server announces (its

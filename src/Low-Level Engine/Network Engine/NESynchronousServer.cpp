@@ -287,6 +287,7 @@ unsigned char NESynchronousServer::GetSlowestClientCPU()
 {
     std::map<unsigned char, NEMMClient*>::iterator theClients;
     unsigned char theSlowest = 0xff;
+    this->mMessageManager->mSentMessagesLock->Enter();   // (Fix: NESentMessagesGuard, NEMessageManager.cpp)
     for (theClients = this->mMessageManager->mClients.begin(); theClients != this->mMessageManager->mClients.end();
          ++theClients) {
         unsigned long theTotal = 0;
@@ -295,6 +296,7 @@ unsigned char NESynchronousServer::GetSlowestClientCPU()
         if (theTotal > 0)
             theSlowest = theClients->first;
     }
+    this->mMessageManager->mSentMessagesLock->Leave();
     return theSlowest;
 }
 

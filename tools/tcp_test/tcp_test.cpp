@@ -269,9 +269,18 @@ int main()
     std::vector<char> theJoin(200), theBuffer(0x10000 + 16);
     Fill(theJoin, 1);
     theJoin[1] = 0x22;                       // a join packet (byte 0 is the cipher key the plug-in writes)
-    std::vector<char> theSent = theJoin;
+    std::vector<char> theSent = theJoin;     // its sizes are nonsense: a stray datagram, which no client comes of
     CHECK(Send(&theClient, theSent.data(), (unsigned long)theSent.size()) == kOK);
     unsigned long theReceived = 0, theIndex = 99;
+    theResult = ReceiveWithin(theHostData, [&] {
+        return ReceiveFrom(&theServer, (unsigned long)theBuffer.size(), theBuffer.data(), &theReceived, &theIndex);
+    });
+    CHECK(theResult != kOK && theReceived == 0 && theIndex == 99);
+    // header, firewall flag, version "1.0" and name "Player" (size, bytes, two zeros), checksum
+    static const char kJoin[] = "\0\x22\0\0" "\0" "\5\0\0\0" "1.0\0\0" "\x8\0\0\0" "Player\0\0" "\1\2\3\4";
+    theJoin.assign(kJoin, kJoin + sizeof(kJoin) - 1);
+    theSent = theJoin;
+    CHECK(Send(&theClient, theSent.data(), (unsigned long)theSent.size()) == kOK);
     theResult = ReceiveWithin(theHostData, [&] {
         return ReceiveFrom(&theServer, (unsigned long)theBuffer.size(), theBuffer.data(), &theReceived, &theIndex);
     });

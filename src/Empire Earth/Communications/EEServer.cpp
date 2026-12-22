@@ -1,5 +1,6 @@
 // C:\EEX\Empire Earth\Communications\EEServer.cpp (__FILE__ 0x4bb934): the game's lock-step server, 0xca90f..0xcd4f9
 // (the WON error strings 0xcd4f9 open EEWonNet.cpp). Unit flags: the exe's module set.
+#include <mutex>
 #include <windows.h>
 #include "lle/LowLevelEngine.h"
 #include "lle/NEMessage.h"
@@ -55,6 +56,13 @@
 #include "ee/EEJoinIdentity.h"   // DEVIATION: a retail install's join checksum and version text
 long gDefaultPlayerColors[16] = {0, 1, 4, 9, 2, 15, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15};
 static unsigned long sSample = 0xffffffff;   // 0x4bb8b8 (ExecuteRemovePlayer: the last booted/out-of-synch sound)
+
+// Fix: mSendToSlots is read on the send and transfer threads while a player who joins or drops changes it on another
+static std::mutex& SendToSlotsLock()
+{
+    static std::mutex* sLock = new std::mutex();
+    return *sLock;
+}
 
 // FUNCTION: EXE 0x4ca90f
 // Creates the game server with the lock-step rates from the game preferences, no vote or load running, and its locks
@@ -144,7 +152,10 @@ void EEServer::ProcessConnectionRequest(unsigned char inSlot, const EEGameOption
         // DEVIATION (AoC as a mod): a game of this player's own: his running mods' settings are his own again, not
         // those of a game he joined before (ee/EEModJoin.h)
         EEModEndHostSettings();
-        this->mSendToSlots.clear();
+        {
+            std::lock_guard<std::mutex> theGuard(SendToSlotsLock());
+            this->mSendToSlots.clear();
+        }
         gLocalPlayerOut = false;
         theCount = gGameOptions.mIsMultiplayer ? 16 : 2;
         thePlayer.mType = 3;
@@ -262,7 +273,10 @@ void EEServer::ProcessConnectionRequest(unsigned char inSlot, const EEGameOption
             }
         } else
             thePlayer.mIsReady = true;
-        this->mSendToSlots.insert(std::map<unsigned char, unsigned char>::value_type((unsigned char)theIndex, inSlot));
+        {
+            std::lock_guard<std::mutex> theGuard(SendToSlotsLock());
+            this->mSendToSlots.insert(std::map<unsigned char, unsigned char>::value_type((unsigned char)theIndex, inSlot));
+        }
         this->GetCurrentCommunicationsTick();
         gCommunications->ProcessLocalUserInput(new EEMFullGameOptions(gGameOptions), inSlot);
         // DEVIATION (mods' synced files): a joining player of ours is offered the host's join package, its running
@@ -415,18 +429,21 @@ void EEServer::BootPlayer(unsigned char inSlot, bool inWasBooted, bool inGameIsE
                 switch (this->mLoadState) {
                 case 2:
                     theMessage = new EEMLoadMainScreenResponse(inSlot, 0xff);
+                    this->mNumDroppedLoaders++;   // Fix: before the send thread can count with it (it was after)
                     this->ProcessLocalUserInput(theMessage, kSlotServer);
-                    this->mNumDroppedLoaders++;
                     break;
                 case 1:
                     theMessage = new EEMStartLoadingResponse(inSlot, 0xff, 0);
+                    this->mNumDroppedLoaders++;   // Fix: before the send thread can count with it (it was after)
                     this->ProcessLocalUserInput(theMessage, kSlotServer);
-                    this->mNumDroppedLoaders++;
                     break;
                 }
             }
             this->UnregisterSlot(inSlot);
-            this->mSendToSlots.erase((unsigned char)i);
+            {
+                std::lock_guard<std::mutex> theGuard(SendToSlotsLock());
+                this->mSendToSlots.erase((unsigned char)i);
+            }
             if (gWonNet != NULL) {
                 gWonNet->GetGameInfo(theInfo);
                 theInfo.mHumans--;
@@ -451,7 +468,10 @@ void EEServer::RefuseClient(EEGameOptionsPlayer& inPlayer)
     this->SendMessageTo(this->GetSendToSlot(inPlayer.mSlot), theResponse, true);
     theResponse->Dereference();
     this->UnregisterSlot(this->GetSendToSlot(inPlayer.mSlot));
-    this->mSendToSlots.erase((unsigned char)inPlayer.mSlot);
+    {
+        std::lock_guard<std::mutex> theGuard(SendToSlotsLock());
+        this->mSendToSlots.erase((unsigned char)inPlayer.mSlot);
+    }
     this->SendFullPlayerInformation(inPlayer.mSlot, inPlayer);
 }
 
@@ -567,6 +587,7 @@ unsigned char EEServer::GetPlayerSendToSlot(unsigned char inPlayer)
 unsigned char EEServer::GetSendToSlot(unsigned char inPlayer)
 {
     unsigned char theResult = 0xff;
+    std::lock_guard<std::mutex> theGuard(SendToSlotsLock());
     std::map<unsigned char, unsigned char>::iterator theIt = this->mSendToSlots.find(inPlayer);
     if (theIt != this->mSendToSlots.end())
         theResult = theIt->second;
@@ -579,6 +600,7 @@ unsigned char EEServer::GetLobbySlot(unsigned char inValue)
 {
     unsigned char theResult = 0;
     std::map<unsigned char, unsigned char>::iterator theIt;
+    std::lock_guard<std::mutex> theGuard(SendToSlotsLock());
     for (theIt = this->mSendToSlots.begin(); theIt != this->mSendToSlots.end(); ++theIt) {
         if (theIt->second == inValue) {
             theResult = theIt->first;

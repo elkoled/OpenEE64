@@ -118,10 +118,23 @@ NEMMXfer::NEMMXfer(FSFileSpec& inFileSpec, unsigned char inSlot, bool inFlag)
     this->mFlag = inFlag;
 }
 
+// Fix: the clients and the answers owed are read by the server's send and main threads while a player who joins or
+// drops changes them on another (the original locked the changes only): each reader holds the lock too, never while it
+// sends or handles a message
+class NESentMessagesGuard {
+public:
+    explicit NESentMessagesGuard(TSCriticalSection* inLock) : mLock(inLock) { this->mLock->Enter(); }
+    ~NESentMessagesGuard() { this->mLock->Leave(); }
+
+private:
+    TSCriticalSection* mLock;
+};
+
 // FUNCTION: LLE 0x10041531
 // Returns the highest CPU load reported by any client
 unsigned short NEMessageManager::GetHighestCPU()
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     unsigned short theHighest = 0;
     std::map<unsigned char, NEMMClient*>::iterator theClients;
     for (theClients = this->mClients.begin(); theClients != this->mClients.end(); ++theClients)
@@ -134,6 +147,7 @@ unsigned short NEMessageManager::GetHighestCPU()
 // Returns the highest average response time of any client
 unsigned long NEMessageManager::GetHighestResponseTime()
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     unsigned long theHighest = 0;
     std::map<unsigned char, NEMMClient*>::iterator theClients;
     for (theClients = this->mClients.begin(); theClients != this->mClients.end(); ++theClients)
@@ -146,6 +160,7 @@ unsigned long NEMessageManager::GetHighestResponseTime()
 // Returns the lowest communications tick any client has reached (0xfffffffe when there are no clients)
 unsigned long NEMessageManager::GetLowestCT()
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     std::map<unsigned char, NEMMClient*>::iterator theClients;
     unsigned long theLowest = 0xfffffffe;
     for (theClients = this->mClients.begin(); theClients != this->mClients.end(); ++theClients)
@@ -169,6 +184,7 @@ NEMMSentMessage* NEMessageManager::GetSentMessage(unsigned long inMessageNumber)
 // Returns the slot of the client with the highest average response time (0xff if none is above 0)
 unsigned char NEMessageManager::GetSlowestResponder()
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     unsigned long theHighest = 0;
     std::map<unsigned char, NEMMClient*>::iterator theClients;
     unsigned char theSlowest = 0xff;
@@ -250,6 +266,7 @@ long NEMessageManager::LogResponse(NEMessage* inMessage)
 // Records a client's response time to the last tick, its CPU load and lowest tick; averages every 10 responses
 void NEMessageManager::LogResponseTime(unsigned char inSlot, unsigned long inCT, unsigned short inCPU)
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     unsigned long theTotal = 0;
     std::map<unsigned char, NEMMClient*>::iterator theClients = this->mClients.find(inSlot);
     if (theClients == this->mClients.end())
@@ -281,6 +298,7 @@ void NEMessageManager::LogResponseTime(unsigned char inSlot, unsigned long inCT,
 // Counts the slots that have not answered a sent message (correcting the stored count); 0 if it is gone
 unsigned char NEMessageManager::NumberOfOutstandingResponses(unsigned long inMessageNumber)
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     std::map<unsigned char, bool>::iterator theResponded;
     unsigned char theCount = 0;
     unsigned char theResult = 0;
@@ -465,7 +483,10 @@ long NEMessageManager::RegisterSlot(unsigned char inSlot)
         theClient->mLowestCT = 0xfffffffe;
         theClient->mCPU = 0;
         theClient->mAverageResponseTime = 0;
-        this->mClients.insert(std::map<unsigned char, NEMMClient*>::value_type(inSlot, theClient));
+        {
+            NESentMessagesGuard theGuard(this->mSentMessagesLock);
+            this->mClients.insert(std::map<unsigned char, NEMMClient*>::value_type(inSlot, theClient));
+        }
         this->mXfersLock->Enter();
         this->mXfers.insert(std::map<unsigned char, std::deque<NEMMXfer*>*>::value_type(inSlot,
                                                                                     new std::deque<NEMMXfer*>));
@@ -483,14 +504,27 @@ long NEMessageManager::RegisterSlot(unsigned char inSlot)
 long NEMessageManager::Resend(unsigned long inMessageNumber)
 {
     std::map<unsigned char, bool>::iterator theResponded;
+    std::vector<unsigned char> theSlots;
+    NEMessage* theMessage = NULL;
     long theResult = -1;
-    NEMMSentMessage* theSentMessage = this->GetSentMessage(inMessageNumber);
-    if (theSentMessage != NULL) {
-        for (theResponded = theSentMessage->mResponded.begin(); theResponded != theSentMessage->mResponded.end();
-             ++theResponded)
-            if (theResponded->second == false)
-                this->mServer->SendMessageTo(theResponded->first, theSentMessage->mMessage, false);
-        theResult = kErrorOK;
+    {
+        NESentMessagesGuard theGuard(this->mSentMessagesLock);
+        NEMMSentMessage* theSentMessage = this->GetSentMessage(inMessageNumber);
+        if (theSentMessage != NULL) {
+            for (theResponded = theSentMessage->mResponded.begin(); theResponded != theSentMessage->mResponded.end();
+                 ++theResponded)
+                if (theResponded->second == false)
+                    theSlots.push_back(theResponded->first);
+            theMessage = theSentMessage->mMessage;
+            if (theMessage != NULL)
+                theMessage->Reference();
+            theResult = kErrorOK;
+        }
+    }
+    if (theMessage != NULL) {
+        for (size_t i = 0; i < theSlots.size(); i++)
+            this->mServer->SendMessageTo(theSlots[i], theMessage, false);
+        theMessage->Dereference();
     }
     return theResult;
 }
@@ -504,13 +538,19 @@ unsigned long NEMessageManager::Send(NEMessage* inMessage, bool inGuaranteed)
     if (this->mNumClients > 0) {
         if (inGuaranteed)
             theResult = this->StoreSentMessage(inMessage, kSlotNone, inGuaranteed);
-        for (theResponded = this->mCurrentSentMessage->mResponded.begin();
-             theResponded != this->mCurrentSentMessage->mResponded.end(); ++theResponded)
-            if (theResponded->first != 0xfe) {
+        std::vector<unsigned char> theSlots;
+        {
+            NESentMessagesGuard theGuard(this->mSentMessagesLock);
+            for (theResponded = this->mCurrentSentMessage->mResponded.begin();
+                 theResponded != this->mCurrentSentMessage->mResponded.end(); ++theResponded)
+                theSlots.push_back(theResponded->first);
+        }
+        for (size_t i = 0; i < theSlots.size(); i++)
+            if (theSlots[i] != 0xfe) {
                 unsigned char* theData;
                 unsigned long theSize;
                 inMessage->ExportMessage(&theData, theSize);
-                this->mServer->mServer->SendTo(theResponded->first, theData, theSize);
+                this->mServer->mServer->SendTo(theSlots[i], theData, theSize);
                 delete theData;
             }
         this->HandleSentMessage(inMessage);
@@ -523,12 +563,15 @@ unsigned long NEMessageManager::Send(NEMessage* inMessage, bool inGuaranteed)
 // Sends a message to one registered slot and stores it; returns the message number, the send error, or 0xffffffff
 unsigned long NEMessageManager::SendTo(NEMessage* inMessage, unsigned char inSlot, bool inGuaranteed)
 {
-    std::map<unsigned char, bool>::iterator theResponded;
     unsigned char* theData;
     unsigned long theSize;
     unsigned long theResult = 0xffffffff;
-    theResponded = this->mCurrentSentMessage->mResponded.find(inSlot);
-    if (theResponded != this->mCurrentSentMessage->mResponded.end()) {
+    bool theIsRegistered;
+    {
+        NESentMessagesGuard theGuard(this->mSentMessagesLock);
+        theIsRegistered = this->mCurrentSentMessage->mResponded.find(inSlot) != this->mCurrentSentMessage->mResponded.end();
+    }
+    if (theIsRegistered) {
         if (inSlot == kSlotServer) {
             this->HandleSentMessage(inMessage);
             theResult = this->StoreSentMessage(inMessage, inSlot, inGuaranteed);
@@ -564,6 +607,7 @@ unsigned long NEMessageManager::SendToAllAndWait(NEMessage* inMessage, unsigned 
 // Sets every client's lowest communications tick
 void NEMessageManager::SetLowestCTs(unsigned long inCT)
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     std::map<unsigned char, NEMMClient*>::iterator theClients;
     for (theClients = this->mClients.begin(); theClients != this->mClients.end(); ++theClients)
         theClients->second->mLowestCT = inCT;
@@ -589,8 +633,11 @@ unsigned long NEMessageManager::StoreSentMessage(NEMessage* inMessage, unsigned 
     if (inGuaranteed == true) {
         if (inSlot != kSlotNone) {
             theResponded = this->mCurrentSentMessage->mResponded.find(inSlot);
-            theResponded->second = false;
-            this->mCurrentSentMessage->mOutstanding = 1;
+            if (theResponded != this->mCurrentSentMessage->mResponded.end()) {   // (it may have dropped meanwhile)
+                theResponded->second = false;
+                this->mCurrentSentMessage->mOutstanding = 1;
+            } else
+                this->mCurrentSentMessage->mOutstanding = 0;
         } else
             this->mCurrentSentMessage->mOutstanding = this->mNumClients;
         this->mCurrentSentMessage->mTimeSent = TMGetTime();
@@ -621,12 +668,12 @@ void NEMessageManager::UnregisterSlot(unsigned char inSlot)
             this->mSentMessages[i].mOutstanding--;
         this->mSentMessages[i].mResponded.erase(theResponded);
     }
-    this->mSentMessagesLock->Leave();
     std::map<unsigned char, NEMMClient*>::iterator theClients = this->mClients.find(inSlot);
     if (theClients != this->mClients.end()) {
         delete theClients->second;
         this->mClients.erase(theClients);
     }
+    this->mSentMessagesLock->Leave();
     this->mNumClients--;
     this->mServer->ResetClientConnection(inSlot);
 }
@@ -635,6 +682,7 @@ void NEMessageManager::UnregisterSlot(unsigned char inSlot)
 // Returns the first slot that has not answered a sent message, or 0xff
 unsigned char NEMessageManager::WhoHasNotResponded(unsigned long inMessageNumber)
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     std::map<unsigned char, bool>::iterator theResponded;
     unsigned char theResult = 0xff;
     NEMMSentMessage* theSentMessage = this->GetSentMessage(inMessageNumber);
@@ -652,6 +700,7 @@ unsigned char NEMessageManager::WhoHasNotResponded(unsigned long inMessageNumber
 // Returns the next slot after a given one that has not answered a sent message, or 0xff
 unsigned char NEMessageManager::WhoHasNotRespondedNext(unsigned char inPrevious, unsigned long inMessageNumber)
 {
+    NESentMessagesGuard theGuard(this->mSentMessagesLock);
     std::map<unsigned char, bool>::iterator theResponded;
     unsigned char theResult = 0xff;
     NEMMSentMessage* theSentMessage = this->GetSentMessage(inMessageNumber);

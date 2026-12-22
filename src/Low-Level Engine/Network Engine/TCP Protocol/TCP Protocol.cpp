@@ -901,6 +901,10 @@ extern "C" long NPIMPublish(const UString& inName, const UWideString& inAddress,
         TCPServer* theServer = new TCPServer;
         theServer->mSocket = PLAT_SOCKET_INVALID;
         theServer->mXferSocket = PLAT_SOCKET_INVALID;
+        // Fix: a slot is one byte: room for all of them at once. The send thread reads the lists while a player who
+        // joins is added on another: growing them freed what it was reading
+        theServer->mClients.reserve(256);
+        theServer->mConnections.reserve(256);
         theServer->mFlags = inFlags;
         theServer->mFlag55 = inFlag55;
         theServer->mAnnounce = inFlag56;
@@ -1169,6 +1173,29 @@ static void PrepareCipher(unsigned long inKeyOffset, unsigned long inKeyLength)
     }
 }
 
+// Fix: whether a deciphered datagram is a whole request to join (0x22: header 4, firewall flag 1, version and player
+// name each a size of 4 and that many bytes, checksum 4) or to reconnect (0x37: 12 bytes). An unknown sender's stray
+// datagram whose type happened to be one of the two became a client, and its sizes were read past its end
+static bool IsWholeJoin(const unsigned char* inData, unsigned long inCount)
+{
+    if (inCount < 12)
+        return false;
+    if (inData[1] == 0x37)
+        return true;
+    unsigned long theLocation = 5;
+    for (int i = 0; i < 2; i++) {
+        uint32_t theSize;
+        if (inCount - theLocation < 4)
+            return false;
+        memcpy(&theSize, inData + theLocation, 4);
+        theLocation += 4;
+        if (theSize == 0 || theSize > inCount - theLocation || inData[theLocation + theSize - 1] != 0)
+            return false;
+        theLocation += theSize;
+    }
+    return inCount - theLocation >= 4;
+}
+
 // FUNCTION: TCP 0x10002539
 // Receives a datagram on a server: answers game queries with an announcement and adds new clients that send a
 // join packet; returns the client slot index
@@ -1231,7 +1258,8 @@ extern "C" long NPIMReceiveFrom(TCPServer** inHandle, unsigned long inSize, char
                             break;
                     }
                     if (i == theServer->mClients.size()) {
-                        if (theCount >= 4 && (*theData == 0x22 || *theData == 0x37)) {
+                        if ((*theData == 0x22 || *theData == 0x37) &&
+                            IsWholeJoin((const unsigned char*)outBuffer, theCount)) {
                             if (theServer->mAllowNewConnections && theFrom.mPort != 0) {
                                 gXferLock->Enter();
                                 theClient = new PlatSockAddrIn;

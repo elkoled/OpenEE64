@@ -514,12 +514,12 @@ void EEUICUnitIconBar::GetUnitIDs(unsigned long inType, std::vector<long>& outID
 
 // DEVIATION: not in the original (DEVIATIONS.md, "The icon bar's large selections"). Selects the listed units. The
 // server reads 512 bytes of a client's datagram and this message takes 4 for each unit: with more than about 125 the
-// server discarded it: the player saw the units selected, and the next order went to those selected before. The units
-// after the 63rd follow in the messages a box's do (EEALasso::Virtual4), only when the first was taken
+// server discarded it: the player saw the units selected, and the next order went to those selected before. Up to 110
+// go in the one message, which is taken whole or not at all; of more, the units after the 63rd follow in the messages a box's do (EEALasso::Virtual4), only when the first was taken
 static void SendTheseUnits(std::vector<long>& inIDs)
 {
     const unsigned long kMaxUnits = 63;
-    if (inIDs.size() <= kMaxUnits) {
+    if (inIDs.size() <= 110) {
         gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(inIDs), kSlotNone);
         return;
     }

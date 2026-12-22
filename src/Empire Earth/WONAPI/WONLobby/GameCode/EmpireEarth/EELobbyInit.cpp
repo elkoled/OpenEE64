@@ -455,9 +455,8 @@ static void EELobbySendConnectStatus(int inConnected);
 // Posts this client's connect status to the lobby window's thread for sending
 void EELobbyPostConnectStatus(bool inConnected)
 {
-    WindowManager* theWindow = GetLobbyWindow();
-    if (theWindow != NULL)
-        theWindow->PostEvent(new UserEvent(EELobbySendConnectStatus, inConnected != false), true);
+    // Fix: under the lobby window's lock (this is a network thread; the lobby may be closing)
+    WindowManager::PostEventToDefault(new UserEvent(EELobbySendConnectStatus, inConnected != false), true);
 }
 
 // FUNCTION: EXE 0x695d38

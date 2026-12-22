@@ -95,8 +95,21 @@ NESynchronousClient::~NESynchronousClient()
 // Connects to the game server at an address on port 2 with the client's connect timeout
 long NESynchronousClient::Connect(const UString& inName, const UString& inHost, const UWideString& inAddress)
 {
-    return this->mProtocol->Connect(inName, inHost, inAddress, 2, this->mIncomingPacketAvailableEvent, this->mConnection,
-                              this->GetConnectTimeout());
+    long theResult = this->mProtocol->Connect(inName, inHost, inAddress, 2, this->mIncomingPacketAvailableEvent,
+                                              this->mConnection, this->GetConnectTimeout());
+    // Fix: no answer yet from this server. The game keeps its client from one game to the next: the last game's tick
+    // made the new server's acceptance look like a second one
+    if (theResult == kErrorOK)
+        this->mLastTickReceived = -2;
+    return theResult;
+}
+
+// Fix: the game connection may be closed on one thread while the receive thread reads from it or another sends on it.
+// Held for one call of the connection only (its socket never blocks)
+static std::mutex& ConnectionLock()
+{
+    static std::mutex* sLock = new std::mutex();
+    return *sLock;
 }
 
 static std::mutex& XferConnectionLock()
@@ -120,9 +133,12 @@ long NESynchronousClient::ConnectForXfer()
 long NESynchronousClient::Disconnect()
 {
     long theResult = kErrorAlreadyExists;
-    if (this->mConnection != NULL) {
-        theResult = this->mConnection->Close();
-        this->mConnection = NULL;
+    {
+        std::lock_guard<std::mutex> theGuard(ConnectionLock());
+        if (this->mConnection != NULL) {
+            theResult = this->mConnection->Close();
+            this->mConnection = NULL;
+        }
     }
     this->DisconnectFromXfer();
     return theResult;
@@ -173,8 +189,11 @@ long NESynchronousClient::LagSendLossCallback(NEMessage* inMessage, void* inThis
     else {
         inMessage->ExportMessage(&thePayload, thePayloadSize);
         ESVERIFY_AT(thePayload != NULL && thePayloadSize > 0, 296);
-        if (theClient->mConnection != NULL)
-            theSendResult = theClient->mConnection->Send(thePayload, thePayloadSize);
+        {
+            std::lock_guard<std::mutex> theGuard(ConnectionLock());
+            if (theClient->mConnection != NULL)
+                theSendResult = theClient->mConnection->Send(thePayload, thePayloadSize);
+        }
         delete thePayload;
         theResult = theSendResult;
     }
@@ -185,9 +204,16 @@ long NESynchronousClient::LagSendLossCallback(NEMessage* inMessage, void* inThis
 // FUNCTION: LLE 0x10046690
 // Client main thread: hands incoming messages to the lag simulator, and retries or fails the connect request
 // on timeout (5 s between retries, 10 s after the start)
+// Fix: the retry's time is kept across incoming messages (each one began the wait anew: with the server's ticks coming
+// in, a request whose answer was lost was never retried and the server dropped the player). A tick while no answer has
+// come says that the server took the request and its answer was lost: it is asked again at once (2 s apart at most)
 unsigned long NESynchronousClient::Main(void* inClientObject)
 {
     unsigned long theTimeout = kTSWaitInfinite;
+    bool theConnecting = false;             // a connect request is out and nothing has answered it
+    bool theTickCame;
+    uint32_t theLastRequest = 0;
+    uint32_t theRetryAt = 0;
     TSEvent* theEvents[4];
     NEMessage* theMessage;
     NESynchronousClient* theClient = static_cast<NESynchronousClient*>(inClientObject);
@@ -203,13 +229,23 @@ unsigned long NESynchronousClient::Main(void* inClientObject)
             UMSetFloatingPointPrecision(kFPPrecision53);
         if (UMGetFloatingPointRoundingMode() != 0)
             UMSetFloatingPointRoundingMode(0);
+        if (theConnecting) {
+            int32_t theLeft = (int32_t)(theRetryAt - (uint32_t)TMGetTime());
+            theTimeout = theLeft > 0 ? theLeft : 0;
+        }
         switch (TSEvent::WaitAny(theEvents, 4, theTimeout)) {
         case 0:
+            theTickCame = false;
             theClient->mIncomingMessageAvailableEvent->Clear();
             theClient->mIncomingMessagesLock->Enter();
             while (theClient->mIncomingMessages.size() > 0) {
                 theMessage = theClient->mIncomingMessages.front();
                 theClient->mIncomingMessages.pop_front();
+                if (theMessage->GetType() == kNetMessageClientConnectionRequestResponse) {
+                    theConnecting = false;
+                    theTimeout = kTSWaitInfinite;
+                } else if (theMessage->GetType() == kNetMessageCommunicationsTick)
+                    theTickCame = true;
                 if (theClient->mConnection == NULL)
                     theMessage->Dereference();
                 else
@@ -217,6 +253,12 @@ unsigned long NESynchronousClient::Main(void* inClientObject)
             }
             theClient->mIncomingMessagesLock->Leave();
             theClient->mReceiveThreadCanGoEvent->Set();
+            if (theConnecting && theTickCame && theClient->mStartConnectMessage != NULL &&
+                (uint32_t)TMGetTime() - theLastRequest >= 2000) {
+                theLastRequest = (uint32_t)TMGetTime();
+                theClient->mStartConnectMessage->Reference();
+                theClient->ProcessLocalUserInput(theClient->mStartConnectMessage, kSlotNone);
+            }
             break;
         case 1:
             theClient->mMainThreadExitEvent->Clear();
@@ -224,22 +266,27 @@ unsigned long NESynchronousClient::Main(void* inClientObject)
             return 0;
         case 2:
             theClient->mMainThreadStartConnectEvent->Clear();
-            theTimeout = 10000;
+            theConnecting = true;
+            theLastRequest = (uint32_t)TMGetTime();
+            theRetryAt = theLastRequest + 10000;
             break;
         case 3:
             theClient->mMainThreadEndConnectEvent->Clear();
+            theConnecting = false;
             theClient->SetConnectionState(2);
             theTimeout = kTSWaitInfinite;
             break;
         case kTSWaitTimeout:
             if (++theClient->mNumConnectionTrys < theClient->mMaxNumConnectionTrys) {
                 theClient->mStartConnectMessage->Reference();
-                theTimeout = 5000;
+                theLastRequest = (uint32_t)TMGetTime();
+                theRetryAt = theLastRequest + 5000;
                 theClient->ProcessLocalUserInput(theClient->mStartConnectMessage, kSlotNone);
             } else {
                 theClient->mMaxNumConnectionTrys = 1;
                 theClient->mNumConnectionTrys = 0;
                 theClient->mStartConnectMessage->Dereference();
+                theConnecting = false;
                 theTimeout = kTSWaitInfinite;
                 theClient->mStartConnectMessage = NULL;
                 theClient->SetConnectionState(0);
@@ -375,6 +422,13 @@ void NESynchronousClient::ProcessMessage(NEMessage* inMessage)
         this->ProcessCommunicationsTickMessage(static_cast<NEMCommunicationsTick*>(inMessage));
         break;
     case kNetMessageClientConnectionRequestResponse:
+        // Fix: a second acceptance (each request the server got is answered) is left alone: it set the ticks back to
+        // its own, and a tick already played could be played again
+        if (static_cast<NEMClientConnectionRequestResponse*>(inMessage)->GetError() == kConnectionAccepted &&
+            this->mLastTickReceived != -2) {
+            inMessage->Dereference();
+            break;
+        }
         if (static_cast<NEMClientConnectionRequestResponse*>(inMessage)->GetSendToSlot() != kSlotNone) {
             this->mMySendToSlot = static_cast<NEMClientConnectionRequestResponse*>(inMessage)->GetSendToSlot();
             this->ConnectForXfer();
@@ -470,7 +524,11 @@ unsigned long NESynchronousClient::Receive(void* inClientObject)
             theCount = 0;
             if (theClient->mConnection != NULL) {
                 do {
-                    theResult = theClient->mConnection->Receive(0x240, theBuffer, theLength);
+                    {
+                        std::lock_guard<std::mutex> theGuard(ConnectionLock());
+                        theResult = theClient->mConnection != NULL
+                                        ? theClient->mConnection->Receive(0x240, theBuffer, theLength) : kErrorNotOpen;
+                    }
                     if (theResult == kErrorOK) {
                         // DEVIATION (mods' synced files): a join package's datagram is the mod layer's
                         if (gNEClientDatagramHook != NULL &&

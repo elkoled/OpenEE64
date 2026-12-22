@@ -155,6 +155,26 @@ void EEAServerMigration::Virtual4()
                 gCommunications = NULL;
             }
             gCommunications = new EEServer(UWideString("Migrated Server"), gGamePreferences.mSettings.GetNetworkAdapter(), theTick, theCurrentTick, false, false);
+            // Fix: a port still taken left a server with none of its events made, and using it crashed. Try for five
+            // seconds more, then leave the game as a client whose host has gone does
+            for (int theTry = 0; theTry < 10 && !static_cast<EEServer*>(gCommunications)->GetGameWasPublished(); theTry++) {
+                PlatSleep(500);
+                EEServer* theFailed = static_cast<EEServer*>(gCommunications);
+                gCommunications = new EEServer(UWideString("Migrated Server"), gGamePreferences.mSettings.GetNetworkAdapter(), theTick, theCurrentTick, false, false);
+                delete theFailed;
+            }
+            if (!static_cast<EEServer*>(gCommunications)->GetGameWasPublished()) {
+                EEServer* theFailed = static_cast<EEServer*>(gCommunications);
+                EEClient* theClient = new EEClient;
+                theClient->mServerLostAfterLoading = true;
+                theClient->mHasLeftGame = true;
+                gCommunications = theClient;
+                delete theFailed;
+                theClient->StartThreads();
+                gLagStatus = 0;
+                gUserInterface->PostCancelGame();
+                return;
+            }
             static_cast<EEServer*>(gCommunications)->StartThreads();
             gPhysics->ClearServerMessages();
             gCommunications->SetIsMultiplayerSession(true);
