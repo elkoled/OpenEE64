@@ -580,6 +580,15 @@ void EECPPersonnel::ReleaseOfType(long inUnitClass, long inCount)
         theCount -= it->second->ReleaseOfType(inUnitClass, theCount);
 }
 
+// DEVIATION (lockstep): the first free unit of a type, as the original's multimap::find returns it (VC6 finds the lower
+// bound). The standard allows any of the equal keys and libc++ 22 takes the one highest in its tree: the computer
+// players then drafted other units than the original's (out of sync), and RemoveUnit missed the units before it
+static std::multimap<long, EEUnit*>::iterator EECPFindFirstOfType(std::multimap<long, EEUnit*>& inUnits, long inType)
+{
+    std::multimap<long, EEUnit*>::iterator it = inUnits.lower_bound(inType);
+    return it != inUnits.end() && it->first == inType ? it : inUnits.end();
+}
+
 // FUNCTION: EXE 0x486b40
 // Fills a request's empty slots: named units from the free pool or other requests (dropping slots of vanished units),
 // type slots from free units of that type, else by ordering one built at the request's town and continent
@@ -618,7 +627,7 @@ void EECPPersonnel::FillRequest(EECPPersonnelRequest* inRequest)
             }
         }
         if (theUseClass && (inRequest->mUnits[i]).mUnit == NULL) {
-            it = this->mUnits.find((inRequest->mUnits[i]).mClass);
+            it = EECPFindFirstOfType(this->mUnits, (inRequest->mUnits[i]).mClass);
             if (it != this->mUnits.end()) {
                 if (inRequest->TryAssign((EEComplexUnit*)it->second)) {
                     it->second->Dereference();
@@ -1157,7 +1166,7 @@ void EECPPersonnel::AddNewUnit(EEComplexUnit* inUnit)
 // returns whether it was found
 bool EECPPersonnel::RemoveUnit(EEComplexUnit* inUnit)
 {
-    std::multimap<long, EEUnit*>::iterator it = this->mUnits.find(inUnit->mUnitClass->mUnitType);
+    std::multimap<long, EEUnit*>::iterator it = EECPFindFirstOfType(this->mUnits, inUnit->mUnitClass->mUnitType);
     long theType = inUnit->mUnitClass->mUnitType;
     bool theFound = it != this->mUnits.end();
     bool theRemoved = false;

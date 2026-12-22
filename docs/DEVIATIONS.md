@@ -10573,3 +10573,16 @@ nothing else and are gone.
 - **Consequences:** a mod's choices show in the online lobby. A player whose game lacks a mod's value (an original
   game, or ours without the mod) still meets it as before this change: an original lobby leaves its box unchanged for a
   value past its limit.
+
+## The computer player drafts the first free unit of a type (2026-12-22)
+
+- **Where:** `EECPFindFirstOfType` in `src/Empire Earth/AI Thread/EECPPersonnel.cpp`, for `EECPPersonnel::FillRequest`
+  and `RemoveUnit`.
+- **The original's behaviour:** both call `find` on the pool of free units, a multimap by unit type; VC6's returns the
+  first of the equal keys (it calls `lower_bound`), the unit longest in the pool.
+- **What we do:** the same, written out. The C++ standard lets `find` return any of the equal keys, and libc++ 22's
+  returns the one highest in its tree. With several free units of a type the computer player drafted another one than
+  the original's: in a game with original clients the machines went out of sync, as a rule when a computer player with
+  two idle sea transports ferried its citizens. `RemoveUnit` also missed the units before the one found, so a dead unit
+  could stay in the pool.
+- **Lockstep:** restores the original's choice; builds of ours made with libc++ 22 before this change do not match it.
