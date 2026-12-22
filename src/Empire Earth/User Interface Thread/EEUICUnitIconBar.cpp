@@ -512,26 +512,31 @@ void EEUICUnitIconBar::GetUnitIDs(unsigned long inType, std::vector<long>& outID
     }
 }
 
-// DEVIATION: not in the original (DEVIATIONS.md, "The icon bar's large selections"). Selects the listed units. The
-// server reads 512 bytes of a client's datagram and this message takes 4 for each unit: with more than about 125 the
-// server discarded it: the player saw the units selected, and the next order went to those selected before. Up to 110
-// go in the one message, which is taken whole or not at all; of more, the units after the 63rd follow in the messages a box's do (EEALasso::Virtual4), only when the first was taken
+// DEVIATION: not in the original (DEVIATIONS.md, "The icon bar's large selections"). Selects the listed units, with the
+// messages a box's selection makes (EEALasso::Virtual4): 63 units in each. The original's EEMSelectTheseUnits reads
+// every listed unit unchecked: one that died between the click and the message's tick stopped every original client in
+// the game. It is kept for units of another player, which a box's message cannot name, and for an empty list
 static void SendTheseUnits(std::vector<long>& inIDs)
 {
-    const unsigned long kMaxUnits = 63;
-    if (inIDs.size() <= 110) {
+    unsigned long thePlayerID = gWorld.GetCurrentPlayer()->mPlayerID;
+    bool theBox = !inIDs.empty();
+    for (unsigned long i = 0; i < inIDs.size(); i++) {
+        if (((unsigned long)inIDs[i] >> 24 & 0xff) != thePlayerID)
+            theBox = false;
+    }
+    if (!theBox) {
         gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(inIDs), kSlotNone);
         return;
     }
-    std::vector<long> theFirst(inIDs.begin(), inIDs.begin() + kMaxUnits);
-    std::vector<unsigned long> theRest(inIDs.begin() + kMaxUnits, inIDs.end());
-    EEMSelectUnits* theNext = new EEMAddUnitsToSelectedGroup(theRest, gWorld.GetCurrentPlayer()->mPlayerID);
-    bool theSent = gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(theFirst), kSlotNone) == kErrorOK;
+    std::vector<unsigned long> theIDs(inIDs.begin(), inIDs.end());
+    EEMSelectUnits* theNext = new EEMSelectUnits(theIDs, thePlayerID, kMessageSelectUnits);
+    theNext->mContinuesSelection = false;
+    bool theSent = true;
     while (theNext != NULL) {
         EEMSelectUnits* theMessage = theNext;
         theNext = theSent ? theMessage->CreateContinuation() : NULL;   // before it is sent: sending releases it
         if (theSent)
-            gCommunications->ProcessLocalUserInput(theMessage, kSlotNone);
+            theSent = gCommunications->ProcessLocalUserInput(theMessage, kSlotNone) == kErrorOK;
         else
             theMessage->Dereference();
     }

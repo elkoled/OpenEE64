@@ -689,13 +689,25 @@ bool NEHolePunch::HostBind(PlatSocket inSocket)
     // The packets to guessed ports at a low time-to-live draw errors back from routers; they must not reach the
     // game's receives on this socket in place of a datagram.
     PlatSocketIgnoreDatagramErrors(inSocket);
-    NEHolePunchSendKey(inSocket, kHostKey, theKey, theServer, theSettings.mPort);
-    for (int i = 0; i < theMembers; i++)
-        NEHolePunchSendKey(inSocket, kHostKey, theKey, theServer, (unsigned short)(theSettings.mMemberPorts + i));
+    // The keys are datagrams, any of which may be lost: sent again every half second until the server answers.
+    const uint64_t theKeysUntil = PlatTimeMilliseconds64() + (uint64_t)theSettings.mDataTimeout * 1000;
+    do {
+        NEHolePunchSendKey(inSocket, kHostKey, theKey, theServer, theSettings.mPort);
+        for (int i = 0; i < theMembers; i++)
+            NEHolePunchSendKey(inSocket, kHostKey, theKey, theServer, (unsigned short)(theSettings.mMemberPorts + i));
+    } while (PlatSocketWait(theControl, PLAT_SOCKET_WAIT_READ, 500) == 0 &&
+             PlatTimeMilliseconds64() < theKeysUntil);
     std::vector<unsigned char> theRecognition;
     if (!NEHolePunchReadMessage(theControl, theSettings.mDataTimeout, theRecognition) || theRecognition.empty() ||
         !NEHolePunchSendAll(theControl, NEHolePunchKeyMessage(kHostConfirm, theKey))) {
-        NEHolePunchLog("the server did not recognise the host's keys");
+        // (first byte 1: the server carries this host's games itself and gives the lobby its own address: it learns the
+        // host's port from the keys and ends the exchange, for there is no router to open)
+        if (theReply[0] == 1 && theRecognition.empty())
+            NEHolePunchLog("the server relays the host's game");
+        else
+            NEHolePunchLog("the server did not recognise the host's keys (%lu bytes answered after %lu ms)",
+                           (unsigned long)theRecognition.size(),
+                           (unsigned long)(PlatTimeMilliseconds64() + (uint64_t)theSettings.mDataTimeout * 1000 - theKeysUntil));
         PlatSocketClose(theControl);
         return true;
     }
@@ -752,9 +764,15 @@ bool NEHolePunch::JoinPort(PlatSocket inSocket, unsigned short& outPort, bool& o
         PlatSockAddrIn theAny = NEHolePunchAddress(PLAT_INADDR_ANY, 0);
         if (PlatSocketBind(inSocket, &theAny)) {
             outIsBound = true;
-            NEHolePunchSendKey(inSocket, kJoinKey, theKey, theServer, theSettings.mPort);
+            // (a datagram, as the host's keys are: sent again until the server confirms it)
+            const uint64_t theKeyUntil = PlatTimeMilliseconds64() + (uint64_t)theSettings.mConfirmationTimeout * 1000;
+            int32_t theAnswer = 0;
+            do {
+                NEHolePunchSendKey(inSocket, kJoinKey, theKey, theServer, theSettings.mPort);
+                theAnswer = PlatSocketWait(theControl, PLAT_SOCKET_WAIT_READ, 500);
+            } while (theAnswer == 0 && PlatTimeMilliseconds64() < theKeyUntil);
             unsigned char theConfirmation;
-            if (PlatSocketWait(theControl, PLAT_SOCKET_WAIT_READ, theSettings.mConfirmationTimeout * 1000) > 0)
+            if (theAnswer > 0)
                 PlatSocketRecv(theControl, &theConfirmation, 1);
         }
         NEHolePunchLog("the server gave the host's port: %u", (unsigned)outPort);

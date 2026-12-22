@@ -1858,7 +1858,7 @@ void EEWorld::NotifyPlayersLoaded(unsigned long inMajorVersion, unsigned long in
 void EEWorld::ResortUnit(RTSUnit* inUnit)
 {
     EEComplexUnit* theComplex = static_cast<EEUnit*>(inUnit)->mComplexUnit;
-    if (theComplex == NULL || !theComplex->mIsValid || theComplex->mTileNode == NULL)
+    if (theComplex == NULL || theComplex->mTileNode == NULL)
         return;
     EEUnit* thePrev = static_cast<EEUnit*>(theComplex->mTileNode->mPrev);
     RTSDummyUnit* theDummy = RTSDummyHead(thePrev);
@@ -1883,6 +1883,8 @@ void EEWorld::ResortUnit(RTSUnit* inUnit)
             theNext = theAt;
             theAt = static_cast<EEUnit*>(theAt->mTileNode->mPrev);
             theStop = RTSDummyHead(theAt);
+            if (theAt == NULL)
+                break;   // off a detached unit's front: the original faults here
         } else {
             theAt = theNext;
             theNext = static_cast<EEUnit*>(theNext->mTileNode->mNext);
@@ -1990,6 +1992,27 @@ void EEWorld::SetTimeOfDay(float inTimeOfDay)
     theTransformation.Apply(theMoon2, this->mMoonDirection);
 }
 
+// Returns whether a queued unit's creator can be linked after as the original does. The queue holds a reference to it, which
+// the original's does not: a creator nothing else holds had been freed there
+static bool IsUsablePlacementAnchor(const std::vector<RTSWorldUnitEntry>& inQueue, RTSUnit* inAnchor, RTSUnit* inUnit)
+{
+    if (inAnchor == inUnit || inAnchor->mTileNode == NULL)
+        return false;
+    if (inAnchor->mTileNode->mPrev != NULL)
+        return true;
+    // in no list: only a unit at or right of it links after it without following its missing neighbour
+    if (inUnit->mTileX < inAnchor->mTileX)
+        return false;
+    unsigned long theHeld = 0;
+    for (unsigned long i = 0; i < inQueue.size(); i++) {
+        if (inQueue[i].mInsertAfter == inAnchor)
+            theHeld++;
+        if (inQueue[i].mUnit == inAnchor)
+            theHeld++;
+    }
+    return static_cast<unsigned long>(inAnchor->mReferenceCount) > theHeld;
+}
+
 // FUNCTION: EXE 0x53c445
 // Places the queued units: adds them to their tiles, the minimap, regions and influence table, links them into the
 // x-sorted unit list and finds their contacts
@@ -2002,19 +2025,20 @@ void EEWorld::PlaceQueuedUnits()
         long theX = theUnit->mTileX;
         theUnit->mUnitClass->AddToTile(theUnit);
         gMiniMap->MoveUnit(theUnit, -10000, -10000, theUnit->mTileX, theUnit->mTileY);
-        if (theUnit->mTileNode == NULL || !theUnit->mIsValid)
+        // A unit removed since it was queued (made and killed in one flush: a town's patrol points when two houses join in
+        // one tick) is placed all the same: the original does, and its unit list and regions count in the sync checksum
+        if (theUnit->mTileNode == NULL)
             continue;
         if (theUnit->mTile != NULL) {
             theUnit->mUnitClass->AddToRegion(theUnit);
             if (theUnit->mUnitClass->mInfluence != 0)
                 this->mInfluenceTable->AddUnit(theUnit, theUnit->mTileX, theUnit->mTileY);
         }
-        // Unlink before searching mUnits and validate theAt so invalidated/detached units can never corrupt mUnits into a cycle.
+        // Fix: where the original would follow a freed creator (a cycle in the unit list, or a fault) the place is found
+        // from the head instead; a removed creator that others still hold is followed as the original does
         theUnit->Unlink();
-        if (theAt != NULL && (theAt == theUnit || !theAt->mIsValid || theAt->mTileNode == NULL ||
-                              (theAt->mTileNode->mPrev == NULL && theAt->mTileNode->mNext == NULL))) {
+        if (theAt != NULL && !IsUsablePlacementAnchor(this->mQueuedPlacements, theAt, theUnit))
             theAt = NULL;
-        }
         if (theAt == NULL) {
             RTSUnit* theHead = reinterpret_cast<RTSUnit*>(&this->mUnits);
             for (RTSUnit* theNode = (RTSUnit*)this->mUnits.mFirst; theNode != NULL && theX > theNode->mTileX;

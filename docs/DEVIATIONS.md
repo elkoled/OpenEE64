@@ -1248,6 +1248,9 @@ the game's answers the original's; each entry says how that was shown. One entry
   ours opens it again every half second until the hosted game receives the joiner's first datagram (`NPIMReceiveFrom`
   tells `NEHolePunch::Arrived`) or `HolePunchDataTimeout` has passed, at a time-to-live of 16: a joiner's packets that
   reach the host's router before the host's do are dropped, and a phone hotspot's carrier router lies beyond 2 hops.
+  The host's keys and the joiner's key are datagrams, any of which may be lost: ours are sent again every half second
+  until the server answers. An answer to the host's registration that begins with 1 means the server relays the host's
+  game itself; nothing is punched then, and the log says so.
   The `HolePunch...` lines are taken out of the text the lobby's reader gets.
 - **Consequences:** none without the line: the sockets are bound and addressed as the original does, and the config
   text is untouched. With it, the player's lobby name goes to the rendezvous server, and a failed exchange falls
@@ -9865,13 +9868,14 @@ nothing else and are gone.
 - **Code:** `SendTheseUnits` (`EEUICUnitIconBar.cpp`, ours) and the constructors of `EEMSelectUnits` and
   `EEMAddUnitsToSelectedGroup` that take a unit list (`EEMessage.cpp`, `EEMessage.h`).
 - **The original's behaviour:** the bar holds 35 units at most, and `EEMSelectTheseUnits` (Ctrl click, Shift clicks)
-  carries them in one message of 4 bytes each.
-- **What we do:** our bar has no limit (below), and the server reads at most 512 bytes of a client's datagram: a
-  message of more than about 125 units was discarded: a joined player saw the units selected, and the next order went
-  to those selected before. Up to 110 units go in the one message. Of more, the first 63 do, and the rest follow in
-  `EEMAddUnitsToSelectedGroup` messages, as a box's do.
-- **Lockstep and retail players:** 110 units or fewer: the original's message, byte for byte. More: only messages the
-  original's own shift-boxes produce.
+  carries them in one message of 4 bytes each. Its `Execute` (0x4bcdda) reads every listed unit unchecked: when one
+  died between the click and the message's tick, every original client in the game stops with an access violation.
+- **What we do:** the selection goes in the messages a box's does: `EEMSelectUnits` for the first 63 units, and the
+  rest follow in `EEMAddUnitsToSelectedGroup` messages; both skip a unit that is gone. They also keep each message
+  under the 512 bytes of a client's datagram the server reads, which one message of more than about 125 units did not
+  (our bar has no limit, below). An empty list, and one with another player's unit in it, which a box's message cannot
+  name, still go in `EEMSelectTheseUnits`.
+- **Lockstep and retail players:** only messages the original's own boxes and shift-boxes produce.
 - **Off switch:** none.
 
 ### The icon bar shows every selected unit (the owner's authorship, 2026-11-24)

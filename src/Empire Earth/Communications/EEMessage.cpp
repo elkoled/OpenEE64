@@ -4605,9 +4605,9 @@ void EEMLockUnlock::Execute()
         for (unsigned long i = 0; i < theNumUnits; i++) {
             EEComplexUnit* theUnit = theGroup->GetUnit(i);
             EEUCGate* theGate = dynamic_cast<EEUCGate*>(theUnit->GetUnitClass());
+            theUnit->SetLocked(this->mIsLocked);
             if (theGate == NULL)
                 continue;
-            theUnit->SetLocked(this->mIsLocked);
             // a gate built as a single piece (scenario Create effect) has no second or fourth part
             EEComplexUnit* thePart = theGate->GetSecondPart(theUnit);
             if (thePart != NULL)
