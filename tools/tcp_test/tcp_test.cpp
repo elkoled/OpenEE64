@@ -9,7 +9,9 @@
 //   3. host -> client datagram (SendTo / Receive); GetClientAddress is 127.0.0.1
 //   4. client opens the file-transfer stream (ConnectForXfer); the host accepts it for client 0 (AcceptForXfer)
 //   5. a 64 KB transfer host -> client (XferSendTo / XferReceive), a stream reply client -> host (Send / Receive)
-//   6. disconnect: the client closes its stream; the host sees it (IsAlive false, Receive 9 = closed); then every
+//   6. the transfer thread sends while another thread resets the transfers (the host starts the game during a map
+//      transfer: NESynchronousServer::ResetXfer from the interface thread); a stalled send must end, not crash
+//   7. disconnect: the client closes its stream; the host sees it (IsAlive false, Receive 9 = closed); then every
 //      handle is closed and the plug-in deactivated
 // Every payload is checked byte for byte after the plug-in's RC4 enciphering round trip.
 //
@@ -23,6 +25,8 @@
 // Uses ports 33334 and 33335 (the game's): no game may run on this machine meanwhile.
 #include <stdio.h>
 #include <string.h>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 #include "platform/wintypes.h"
@@ -222,6 +226,7 @@ int main()
         (long (*)(Handle*, unsigned long, char*, unsigned long))Entry("NPIMXferSendTo");
     long (*XferReceive)(unsigned long, char*, unsigned long*) =
         (long (*)(unsigned long, char*, unsigned long*))Entry("NPIMXferReceive");
+    void (*ResetXfer)(Handle*) = (void (*)(Handle*))Entry("NPIMResetXfer");
     bool (*IsAlive)(Handle*) = (bool (*)(Handle*))Entry("NPIMIsAlive");
     long (*CloseConnection)(Handle*) = (long (*)(Handle*))Entry("NPIMCloseConnection");
     long (*CloseServer)(Handle*) = (long (*)(Handle*))Entry("NPIMCloseServer");
@@ -232,7 +237,7 @@ int main()
     long (*EnumerateAdapters)(std::vector<UWideString>&) =
         (long (*)(std::vector<UWideString>&))Entry("NPIMEnumerateNetworkAdapters");
     REQUIRE(Activate && Publish && Connect && Send && Receive && ReceiveFrom && SendTo && ConnectForXfer
-            && AcceptForXfer && XferSendTo && XferReceive && IsAlive && CloseConnection && CloseServer);
+            && AcceptForXfer && XferSendTo && XferReceive && ResetXfer && IsAlive && CloseConnection && CloseServer);
 
     // 1. activate, publish
     REQUIRE(Activate() == kOK);
@@ -340,7 +345,42 @@ int main()
     printf("host stream receive: %lu of %lu bytes\n", (unsigned long)theGot.size(), (unsigned long)theAnswer.size());
     CHECK(theGot == theAnswer);
 
-    // 6. disconnect
+    // 6. ResetXfer against a send that waits for a client which reads nothing. Each round opens a new stream, fills it
+    // until the send waits, then resets it: the send must stop at once (its connection is gone), whatever the order
+    long theSlowest = 0;
+    for (int theRound = 0; theRound < 40 && sFailures == 0; theRound++) {
+        CHECK(CloseConnection(&theClientStream) == kOK);
+        ResetXfer(&theServer);
+        theHostStream = NULL;
+        REQUIRE(ConnectForXfer(&theClient, 1, theClientXfer, &theClientStream) == kOK);
+        REQUIRE(ReceiveWithin(theHostAccept, [&] { return AcceptForXfer(&theServer, &theHostStream); }) == kOK);
+        std::vector<char> theLarge(8 << 20);
+        std::atomic<long> theSendResult(-1);
+        std::atomic<bool> theSending(false);
+        std::thread theSender([&] {
+            theSending = true;
+            theSendResult = XferSendTo(&theServer, 0, theLarge.data(), (unsigned long)theLarge.size());
+        });
+        while (!theSending)
+            PlatSleep(1);
+        PlatSleep(theRound % 8);
+        uint64_t theStart = PlatTimeMilliseconds();
+        ResetXfer(&theServer);
+        theSender.join();
+        long theTook = (long)(PlatTimeMilliseconds() - theStart);
+        if (theTook > theSlowest)
+            theSlowest = theTook;
+        CHECK(theSendResult != kOK);
+        CHECK(XferSendTo(&theServer, 0, theLarge.data(), 16) == 10);   // no stream until the client opens one again
+    }
+    printf("reset during a stalled send: 40 rounds, slowest end %ld ms\n", theSlowest);
+    CHECK(theSlowest < 1000);
+    CHECK(CloseConnection(&theClientStream) == kOK);
+    theHostStream = NULL;
+    REQUIRE(ConnectForXfer(&theClient, 1, theClientXfer, &theClientStream) == kOK);
+    REQUIRE(ReceiveWithin(theHostAccept, [&] { return AcceptForXfer(&theServer, &theHostStream); }) == kOK);
+
+    // 7. disconnect
     theResult = CloseConnection(&theClientStream);
     printf("client closes its stream: %ld\n", theResult);
     CHECK(theResult == kOK && theClientStream == NULL);

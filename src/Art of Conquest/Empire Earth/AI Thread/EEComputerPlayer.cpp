@@ -3821,14 +3821,14 @@ long EEComputerPlayer::RepairPointers(unsigned long inMajorVersion, unsigned lon
     if (theResult == kErrorOK)
         theResult = this->mCivilizationManager->Restore(inMajorVersion, inMinorVersion);
     if (theResult == kErrorOK) {
-        this->mNextAttackTime += gPhysics->mGameTime;
+        this->mNextAttackTime = static_cast<uint32_t>(this->mNextAttackTime + gPhysics->mGameTime);   // 32-bit wrap: an overdue time is saved as a negative one
         for (unsigned long i = 0, n = this->mResourceCenters.size(); i < n; i++) {
             if (theResult != kErrorOK)
                 break;
             theResult = this->mResourceCenters[i]->Restore(inMajorVersion, inMinorVersion);
         }
         if (theResult == kErrorOK)
-            this->mNextExpansionTime += gPhysics->mGameTime;
+            this->mNextExpansionTime = static_cast<uint32_t>(this->mNextExpansionTime + gPhysics->mGameTime);
     }
     this->mAttackFrequencyMin = min(this->mAttackFrequencyMin, this->mAttackFrequencyMax);
     this->mAttackFrequencyMax = max(this->mAttackFrequencyMin, this->mAttackFrequencyMax);

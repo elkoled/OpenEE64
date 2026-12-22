@@ -3890,7 +3890,8 @@ void EEMLoadMainScreen::Execute()
         } else
             gUIManager->SwapForm(gUIManager->mScenarioEditorForm);
         gWorld.mCameraControl.Update(1.0f);
-        gCommunications->ProcessLocalUserInput(
+        // Fix: guaranteed, as the reply to EEMStartLoading (EEDataPreLoading.cpp): lost, the game never started
+        gCommunications->ProcessGuaranteedLocalUserInput(
             new EEMLoadMainScreenResponse(gWorld.GetCurrentPlayer()->GetSlot(), gWorld.mCurrentPlayer), kSlotServer);
     }
 }
@@ -6872,6 +6873,18 @@ EEMSelectUnits::EEMSelectUnits(const EEMSelectUnits& inPrevious, unsigned char i
     this->mL30 = inPrevious.mL30;
     this->mContinuesSelection = true;
     this->mBufferSize = CompressUnits(theUnits, inPrevious.mBuffer[0], this->mBuffer, this->mUnitsLeftOver);
+    DecompressUnits(this->mBuffer, this->mBufferSize, this->mUnitIDs);
+}
+
+// DEVIATION: not in the original (EEMessage.h). Creates the message that follows another selection message with the
+// first 63 of the given units; the rest are left over for CreateContinuation
+EEMSelectUnits::EEMSelectUnits(const std::vector<unsigned long>& inUnitIDs, unsigned long inOwner, unsigned char inType)
+    : EEMessage(inType, true)
+{
+    std::vector<unsigned long> theUnits(inUnitIDs);
+    this->mL30 = 0;
+    this->mContinuesSelection = true;
+    this->mBufferSize = CompressUnits(theUnits, inOwner, this->mBuffer, this->mUnitsLeftOver);
     DecompressUnits(this->mBuffer, this->mBufferSize, this->mUnitIDs);
 }
 

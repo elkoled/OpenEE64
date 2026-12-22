@@ -512,6 +512,31 @@ void EEUICUnitIconBar::GetUnitIDs(unsigned long inType, std::vector<long>& outID
     }
 }
 
+// DEVIATION: not in the original (DEVIATIONS.md, "The icon bar's large selections"). Selects the listed units. The
+// server reads 512 bytes of a client's datagram and this message takes 4 for each unit: with more than about 125 the
+// server discarded it: the player saw the units selected, and the next order went to those selected before. The units
+// after the 63rd follow in the messages a box's do (EEALasso::Virtual4), only when the first was taken
+static void SendTheseUnits(std::vector<long>& inIDs)
+{
+    const unsigned long kMaxUnits = 63;
+    if (inIDs.size() <= kMaxUnits) {
+        gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(inIDs), kSlotNone);
+        return;
+    }
+    std::vector<long> theFirst(inIDs.begin(), inIDs.begin() + kMaxUnits);
+    std::vector<unsigned long> theRest(inIDs.begin() + kMaxUnits, inIDs.end());
+    EEMSelectUnits* theNext = new EEMAddUnitsToSelectedGroup(theRest, gWorld.GetCurrentPlayer()->mPlayerID);
+    bool theSent = gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(theFirst), kSlotNone) == kErrorOK;
+    while (theNext != NULL) {
+        EEMSelectUnits* theMessage = theNext;
+        theNext = theSent ? theMessage->CreateContinuation() : NULL;   // before it is sent: sending releases it
+        if (theSent)
+            gCommunications->ProcessLocalUserInput(theMessage, kSlotNone);
+        else
+            theMessage->Dereference();
+    }
+}
+
 // FUNCTION: EXE 0x65aa9b
 // On a click on an icon: selects that unit (Ctrl: all of its type, Shift: marks it for a multi-select), or
 // unloads a cargo unit, or scrambles an idle aircraft from an airbase
@@ -531,19 +556,17 @@ long EEUICUnitIconBar::MouseLButtonUp()
             if (!this->mShowCargo) {
                 if (UIControl::ControlKeyPressed()) {
                     this->GetUnitIDs(theUnit->GetUnitClass()->mUnitType, theIDs);
-                    theMessage = new EEMSelectTheseUnits(theIDs);
                     gSoundManager->Play(sIconBarDownSound, 1.0f, 0.0f, 1.0f, false, NULL);
-                    gCommunications->ProcessLocalUserInput(theMessage, kSlotNone);
+                    SendTheseUnits(theIDs);
                 } else if (!this->mSelecting && !UIControl::ShiftKeyPressed()) {
                     // DEVIATION: a card of the mods' (DEVIATIONS.md, "The icon bar's cards") selects its units still
                     // selected, as the Ctrl click's message does
+                    gSoundManager->Play(sIconBarDownSound, 1.0f, 0.0f, 1.0f, false, NULL);
                     if (this->mIsFolded) {
                         this->GetCardIDs(theIndex, theIDs);
-                        theMessage = new EEMSelectTheseUnits(theIDs);
+                        SendTheseUnits(theIDs);
                     } else
-                        theMessage = new EEMSelectUnit(theUnit->GetUnitID());
-                    gSoundManager->Play(sIconBarDownSound, 1.0f, 0.0f, 1.0f, false, NULL);
-                    gCommunications->ProcessLocalUserInput(theMessage, kSlotNone);
+                        gCommunications->ProcessLocalUserInput(new EEMSelectUnit(theUnit->GetUnitID()), kSlotNone);
                 } else {
                     this->mSelecting = true;
                     // DEVIATION: a card of the mods' (DEVIATIONS.md, "The icon bar's cards") collects its units still
@@ -627,7 +650,7 @@ long EEUICUnitIconBar::MouseRButtonUp()
                     if (std::find(theCard.begin(), theCard.end(), theID) == theCard.end())
                         theIDs.push_back(theID);
                 }
-                gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(theIDs), kSlotNone);
+                SendTheseUnits(theIDs);
             } else
                 gCommunications->ProcessLocalUserInput(new EEMRemoveUnitFromSelectedGroup(theUnit->GetUnitID()),
                                                        kSlotNone);
@@ -662,7 +685,7 @@ long EEUICUnitIconBar::MouseMove(const GE2DPoint& inLocation)
     this->mSelecting = UIControl::ShiftKeyPressed();
     if (this->mSelecting)
         return 0;
-    gCommunications->ProcessLocalUserInput(new EEMSelectTheseUnits(this->mSelectIDs), kSlotNone);
+    SendTheseUnits(this->mSelectIDs);
     this->mSelectIDs.clear();
     this->mSelectIcons.clear();
     return 0;

@@ -1681,7 +1681,9 @@ void LobbyShowGameOptions(const EEGameOptions& inOptions, const EEGameOptionsPla
     UWideString theText;
     UIForm* theForm = gUIManager->GetFormByID(kFormLobby);
     bool theReady = inHost.mIsReady;
-    bool theServer = gCommunications->IsServer();
+    // Fix: there is no connection once a joining player has left the lobby's connect dialog, and the redraw its
+    // messages posted may still come: read through NULL, the game crashed
+    bool theServer = gCommunications != NULL && gCommunications->IsServer();
     if (theForm != gUIManager->GetCurrentForm())
         goto theEnd;
     long theType;

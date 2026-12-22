@@ -233,6 +233,9 @@ public:
     // units; the ones its box held beyond them are kept in mUnitsLeftOver, and CreateContinuation makes the message
     // that carries the next 63 of them (NULL when none are left): one that adds to the selection, sent right after
     EEMSelectUnits(const EEMSelectUnits& inPrevious, unsigned char inType);
+    // DEVIATION: ours: the message that carries the first 63 of inUnitIDs (inOwner's), following another selection
+    // message (EEUICUnitIconBar.cpp, SendTheseUnits)
+    EEMSelectUnits(const std::vector<unsigned long>& inUnitIDs, unsigned long inOwner, unsigned char inType);
     virtual EEMSelectUnits* CreateContinuation() const;
     virtual bool GetContinuesPlayerInput() const { return this->mContinuesSelection; }
     virtual void ExportMessage(unsigned char** outData, unsigned long& outSize);
@@ -308,6 +311,9 @@ public:
     // DEVIATION: ours (EEMSelectUnits::CreateContinuation)
     EEMAddUnitsToSelectedGroup(const EEMSelectUnits& inPrevious, unsigned char inType)
         : EEMSelectUnits(inPrevious, inType) {}
+    // DEVIATION: ours (EEUICUnitIconBar.cpp, SendTheseUnits)
+    EEMAddUnitsToSelectedGroup(const std::vector<unsigned long>& inUnitIDs, unsigned long inOwner)
+        : EEMSelectUnits(inUnitIDs, inOwner, kMessageAddUnitsToSelectedGroup) {}
     // inline: EEALasso::SelectUnits 0x28e5 builds it (the base ctor 0xc5d7f with type 0x4f, then the vptr)
     EEMAddUnitsToSelectedGroup(const GERectangle& inRectangle, long inUnitType, unsigned char inType)
         : EEMSelectUnits(inRectangle, inUnitType, inType) {}

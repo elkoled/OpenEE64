@@ -259,6 +259,9 @@ long EEGraphics::RestoreSurfaces()
             PlatSleep(1);
         while (gMousePointer->mIsShown)
             PlatSleep(1);
+        // the interface's lock first, then the world's, as FrameStarting and EEUserInterface::UpdateInterface take them
+        // (RedrawAll takes the interface's: the other order can deadlock with the interface thread)
+        gUIManager->LockUIForCopyData();
         gWorld.mLock->WriteLock();
         gUIManager->RedrawAll();
         this->PostRedrawUI();
@@ -267,6 +270,7 @@ long EEGraphics::RestoreSurfaces()
         gMouse->Load(gRasterizer->GetScreen(gScreenIndex));
         gMouse->EndFrame();
         gWorld.mLock->WriteUnlock();
+        gUIManager->UnlockUIForCopyData();
         if (theWasDrawing)
             gMousePointer->mThread->Post(0x404, NULL, NULL, true);
     }

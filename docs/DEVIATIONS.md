@@ -9860,6 +9860,19 @@ nothing else and are gone.
 - **Not brought over from EmpireEarthGold:** the selection box anchored in the world while the camera moves.
 - **Off switch:** none.
 
+### The icon bar's large selections
+
+- **Code:** `SendTheseUnits` (`EEUICUnitIconBar.cpp`, ours) and the constructors of `EEMSelectUnits` and
+  `EEMAddUnitsToSelectedGroup` that take a unit list (`EEMessage.cpp`, `EEMessage.h`).
+- **The original's behaviour:** the bar holds 35 units at most, and `EEMSelectTheseUnits` (Ctrl click, Shift clicks)
+  carries them in one message of 4 bytes each.
+- **What we do:** our bar has no limit (below), and the server reads at most 512 bytes of a client's datagram: a
+  message of more than about 125 units was discarded: a joined player saw the units selected, and the next order went
+  to those selected before. Past 63 units, the rest follow in `EEMAddUnitsToSelectedGroup` messages, as a box's do.
+- **Lockstep and retail players:** 63 units or fewer: the original's message, byte for byte. More: only messages the
+  original's own shift-boxes produce.
+- **Off switch:** none.
+
 ### The icon bar shows every selected unit (the owner's authorship, 2026-11-24)
 
 - **Code:** `EEUICUnitIconBar::Update`, `DrawPolygons`, `GetIconIndex`, `GetUnit`, `SetIconRectangle`, `SetRectangle`,

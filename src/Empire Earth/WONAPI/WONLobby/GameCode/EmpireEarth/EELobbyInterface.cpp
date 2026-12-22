@@ -760,6 +760,10 @@ void EELobbyJoinGame()
         if (static_cast<NESynchronousClient*>(gCommunications)->Connect(theAddress, theService, theGameName) == 0) {
             NEMClientConnectionRequest* theRequest =
                 new NEMClientConnectionRequest(theName, gGameVersion, gBinaryChecksum, theFlag);
+            // Fix: asked again after 10, 15 and 20 seconds without an answer (the client's own retry, left at one try):
+            // it is one datagram, and when it or the answer was lost everybody waited in the connect dialog for ever.
+            // A lobby game's host finds the player by name and answers a second request as it did the first
+            static_cast<NESynchronousClient*>(gCommunications)->SetMaxNumConnectionTrys(4);
             static_cast<NESynchronousClient*>(gCommunications)->SendStartConnectMessage(theRequest);
             gCommunications->ProcessLocalUserInput(theRequest, 0xff);
         }

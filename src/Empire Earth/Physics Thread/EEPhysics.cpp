@@ -1194,8 +1194,15 @@ void EEPhysics::ServeLoadSaveRequests()
             if (gCommunications->IsServer()) {
                 static_cast<NESynchronousServer*>(gCommunications)->LogResponse(theResponse);
                 theResponse->Dereference();
-            } else
+            } else {
                 gCommunications->ProcessLocalUserInput(theResponse, kSlotServer);
+                // Fix: and once more with the next tick response, which is sent until the server has it. The request is
+                // run once however often the server sends it, so when the datagram above was lost nothing answered:
+                // the game stood still for most of a minute. A second answer changes nothing
+                theResponse = new EEMLoadOrSaveGameResponse(theResult);
+                theResponse->SetOriginatingSlot(gWorld.GetCurrentPlayer()->GetSlot());
+                gCommunications->ProcessGuaranteedLocalUserInput(theResponse, kSlotServer);
+            }
         } else {
             gCommunications->GetNumberOfCTsProcessedInPhysics();
             gCommunications->GetCurrentCommunicationsTick();

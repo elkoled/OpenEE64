@@ -10,7 +10,6 @@
 #include <string.h>
 
 #include <atomic>
-#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>

@@ -254,7 +254,9 @@ void EEDataPreLoading::LoadGame(bool inSkipGameMedia, bool inClearWorld)
                                                       gWorld.GetCurrentPlayer()->GetPlayerID(), 0);
         else
             theResponse = new EEMStartLoadingResponse(0xfe, gWorld.GetCurrentPlayer()->GetPlayerID(), 0);
-        gCommunications->ProcessLocalUserInput(theResponse, kSlotNone);
+        // Fix: a client's reply goes with its next tick response, which is sent until the server has it (it was one
+        // datagram: when that was lost, the server waited for it for ever and the game started for nobody)
+        gCommunications->ProcessGuaranteedLocalUserInput(theResponse, kSlotNone);
         if (gCommunications->IsClient())
             (static_cast<EEClient*>(gCommunications))->mHasLoaded = true;
     } else {
