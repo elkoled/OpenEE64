@@ -137,7 +137,9 @@ EEUnit* EEUCBasicCitizen::FindStorage(EEComplexUnit* inUnit, bool inAnyStorage)
                 if (!(theStorage->GetHitPoints() > 0) || !theStorage->GetComplexUnit()->mIsBuilt
                     || theStorage->GetComplexUnit()->mIsDisabled)
                     continue;
-                if (theResult != NULL && inUnit->DistanceSquaredToUnit(theStorage) >= inUnit->DistanceSquaredToUnit(*it))
+                // port: the first distance is spilled as a float across the second call, here and below. This one compares
+                // the drop site with itself: the original takes it when the rounding went down, and the game's course hangs on it
+                if (theResult != NULL && (float)inUnit->DistanceSquaredToUnit(theStorage) >= inUnit->DistanceSquaredToUnit(*it))
                     continue;
                 if ((*it)->GetComplexUnit()->DistanceSquaredToUnit(theResource) <= kCitizenFarmRange) {
                     theFarm = true;
@@ -153,7 +155,7 @@ EEUnit* EEUCBasicCitizen::FindStorage(EEComplexUnit* inUnit, bool inAnyStorage)
                 if (theStorage != NULL && theStorage->GetHitPoints() > 0 && !theStorage->mIsDisabled
                     && theStorage->GetUnitClass()->IsDropSite() && theStorage != theOwn
                     && theStorage->CanTake(inUnit, inUnit->mResourceType) && theStorage->mIsBuilt) {
-                    if (theResult == NULL || inUnit->DistanceSquaredToUnit(theUnit) < inUnit->DistanceSquaredTo(theResult))
+                    if (theResult == NULL || (float)inUnit->DistanceSquaredToUnit(theUnit) < inUnit->DistanceSquaredTo(theResult))
                         theResult = theStorage;
                 }
                 theUnit = static_cast<EEUnit*>(theUnit->mNext);
@@ -165,7 +167,7 @@ EEUnit* EEUCBasicCitizen::FindStorage(EEComplexUnit* inUnit, bool inAnyStorage)
             if (theStorage != NULL && theStorage->GetHitPoints() > 0 && !theStorage->mIsDisabled
                 && (theStorage->GetUnitClass()->GetUnitType() == kUnitTypeDock || theStorage->GetUnitClass()->GetUnitType() == kUnitTypeNavyYard)
                 && theStorage != theOwn && theStorage->CanTake(inUnit, inUnit->mResourceType) && theStorage->mIsBuilt) {
-                if (theResult == NULL || inUnit->DistanceSquaredToUnit(theUnit) < inUnit->DistanceSquaredTo(theResult))
+                if (theResult == NULL || (float)inUnit->DistanceSquaredToUnit(theUnit) < inUnit->DistanceSquaredTo(theResult))
                     theResult = theStorage;
             }
         }

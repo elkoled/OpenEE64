@@ -232,7 +232,10 @@ void EEUIBSavedGroup::SetUnit(EEComplexUnit* inUnit)
             this->mTexture = theButton->GetTexture();
             this->SetDirty(true);
         }
-        this->mTexture->Reference();
+        // Fix: a unit whose button picture is not loaded has no texture to hold (the original read through NULL; the
+        // drawing above skips such a button already)
+        if (this->mTexture != NULL)
+            this->mTexture->Reference();
     } else
         this->mHasUnit = false;
 }

@@ -139,6 +139,12 @@ void RTSMiniMap::Ping(const GE2DPoint& inPoint)
     GE2DPoint thePoint;
     RTSMiniMapCell theCell;
     this->mMapToCell.Apply(theCenter, thePoint);
+    // Fix: a unit that is hit while it is off the map (aboard a transport, in a garrison or an airport: its tile is
+    // -10000) has no cell. The original wraps the point into a byte each and writes up to 12 KB past the 64 x 64 flags,
+    // and only on the machine of the unit's own player
+    if (!(thePoint.GetX() >= 0.0f && thePoint.GetX() < (float)this->mBattleFlagsWidth && thePoint.GetY() >= 0.0f &&
+          thePoint.GetY() < (float)this->mBattleFlagsHeight))
+        return;
     theCell.mX = (unsigned char)thePoint.GetX();
     theCell.mY = (unsigned char)thePoint.GetY();
     if (this->mBattleFlags[theCell.mY * this->mBattleFlagsWidth + theCell.mX] == 0)
